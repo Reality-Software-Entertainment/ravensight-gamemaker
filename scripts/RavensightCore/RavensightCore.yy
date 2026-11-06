@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"RavensightCore",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"RavensightCore",
+  "parent":{
+    "name":"Ravensight",
+    "path":"folders/Ravensight.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

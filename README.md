@@ -1,0 +1,340 @@
+# Ravensight for GameMaker
+
+Player analytics for GameMaker games: sessions, events, retention, levels,
+errors, ads and attribution, remote config and experiments, sent to
+[Ravensight](https://ravensight.io). Plain GML, no extension and no native
+code, so the same scripts serve every export GameMaker's `http_request`
+reaches.
+
+Version 0.1.0. Beta: the GML is tested under Node through stand-ins for
+the GameMaker built-ins it calls (see "Running the tests"), but it has not
+yet been compiled by GameMaker or run in a shipped game.
+
+## Install
+
+The SDK is five scripts and one object:
+
+| Resource | What it holds |
+|---|---|
+| `scripts/Ravensight` | The public `ravensight_*` functions and the engine glue |
+| `scripts/RavensightCore` | Sessions, batching, retries, the saved queue, consent |
+| `scripts/RavensightBytes` | JSON, SHA-256, HMAC, CRC-32 and the gzip wrapper |
+| `scripts/RavensightScrub` | The device scrub of automatic error text |
+| `scripts/RavensightTyped` | Typed events, ads, attribution and error events |
+| `objects/obj_ravensight` | Persistent, invisible: Step, Async HTTP and Game End events |
+
+Add them to your project one of two ways:
+
+1. **A local package.** Import `ravensight-gamemaker.yymps` (Tools >
+   Import Local Package) from a release, when one is published.
+2. **By hand.** Create the five scripts with the same names and paste each
+   `.gml` file in. Create an object named `obj_ravensight`, tick
+   Persistent, untick Visible, and give it four events whose code is in
+   `objects/obj_ravensight/`: Create, Step, Async > HTTP, Other > Game End.
+
+The SDK is written for GameMaker 2023.1 or later (it uses structs, method
+variables, `try`/`catch`, `exception_unhandled_handler` and
+`buffer_save_ext`). Older versions are not tested.
+
+## Use
+
+```gml
+// the Create event of an object in your first room
+ravensight_init({ ingestKey: "gt_live_...", gameVersion: "1.0.0" });
+
+// anywhere
+ravensight_track("level_start", { level: "forest_1" });
+```
+
+`ravensight_init` creates the one `obj_ravensight` instance. Quit through
+`ravensight_quit()` in place of `game_end()`: it records `game_exited`,
+sends the last events and ends the game once they are answered or 1.5
+seconds pass. A window the player closes runs the Game End event, which
+records `game_exited` and saves it; it is sent on the next launch under the
+session it happened in.
+
+Without an `ingestKey` the SDK is inert: no files, no network, every call a
+no-op. Pass `optional: true` to silence the one warning that prints.
+
+The key is publishable: it ships inside your build. It can open sessions,
+read the tracking kill switch and read this game's design suggestions, and
+nothing else.
+
+## Options
+
+| Option | Default | What it does |
+|---|---|---|
+| `ingestKey` | none | Your game's publishable key. Empty means inert. |
+| `apiUrl` | `https://api.ravensight.io` | With or without `/api/v1`; whitespace and trailing slashes are ignored. |
+| `gameVersion` | `GM_version` | Sent on every session. |
+| `enabled` | `true` | `false` sends and queues nothing this run. Not saved. |
+| `consent` | `"opt_out"` | `"opt_in"` sends nothing, and makes no device id, until `ravensight_set_tracking_enabled(true)`. |
+| `maxQueueSize` | `500` | Unsent events kept, oldest dropped first. |
+| `flushInterval` | `2` | Seconds an event waits to be batched. |
+| `sessionTimeout` | `1800` | Seconds in the background (iOS, Android) before a return is a new session. |
+| `captureErrors` | `true` | Automatic capture of unhandled exceptions (see "Errors"). |
+| `distribution` | none | A short label sent on the session, such as `"steam"` or `"itch"`. |
+| `debug` | `false` | Print informational lines too. |
+| `optional` | `false` | Silence the warning an inert start prints. |
+
+Every request has a 15 second timeout, kept by the SDK because
+`http_request` has none.
+
+## Functions
+
+| Function | What it does |
+|---|---|
+| `ravensight_init(options)` | Start. Call once. |
+| `ravensight_track(name, data)` | Queue an event. `data` is a flat struct. |
+| `ravensight_flush()` | Send now. Cuts a backoff wait short, never a server's Retry-After. |
+| `ravensight_quit()` | Record `game_exited`, flush, then `game_end()` within 1.5 s. |
+| `ravensight_purchase`, `ravensight_resource`, `ravensight_progression` | Typed events. |
+| `ravensight_track_error(severity, message, opts)` | A manual error (see "Errors"). |
+| `ravensight_track_ad`, `ravensight_track_ad_revenue`, `ravensight_set_attribution` | Ads and attribution. Return `""` when queued, else the reason. |
+| `ravensight_micros_from_decimal_string(text)`, `ravensight_micros_from_revenue(number)` | Revenue in micros without a float multiply. |
+| `ravensight_get_config(key, fallback)`, `ravensight_fetch_config()` | Remote config. |
+| `ravensight_submit_feedback(message, category, rating)` | Player feedback. Returns `""` when sent, or `disabled`, `empty_message`, `invalid_category`, `invalid_rating`, `no_session`. A rating of 0 means none. |
+| `ravensight_feedback_categories()` | `bug`, `suggestion`, `complaint`, `praise`, `playtest`, `other`. |
+| `ravensight_set_tracking_enabled(on)`, `ravensight_is_tracking_enabled()` | The player's choice, saved at once. Works before `ravensight_init`. |
+| `ravensight_reset_device_id()` | A fresh random id; the queue and the session are dropped. Returns the new id. |
+| `ravensight_get_device_id()`, `ravensight_get_session_token()`, `ravensight_is_playtest()` | Identity. The session token is `""` until a session opens; pass it to your game server as `joinToken`. |
+| `ravensight_get_status_reason()` | Why nothing is being sent, or `undefined` when ready. |
+| `ravensight_enabled()` | True only while collecting. |
+| `ravensight_get_delivery_stats()` | `dropped_overflow`, `dropped_too_old`, `dropped_refused` since launch. |
+| `ravensight_on(name, fn)` | Subscribe with a function of one argument. |
+| `ravensight_api_base()` | The API base the SDK uses. |
+
+Events for `ravensight_on`: `session_ready`, `session_failed`,
+`status_changed`, `tracking_disabled`, `events_flushed`, `flush_failed`,
+`feedback_submitted`, `feedback_failed`, `event_tracked` (a struct of
+`name` and `data`), `config_ready`.
+
+### Status reasons
+
+`ravensight_get_status_reason()` and `status_changed` use one vocabulary:
+`disabled` (switched off or opted out), `invalid_key`, `tracking_disabled`
+(the kill switch), `offline`, `rate_limited`, `session_failed`,
+`playtest_job_closed`, or `undefined` when ready.
+
+A refused key (a 401, or a 403 that is not the kill switch) stops sending
+for the run and logs once, whatever `debug` says:
+`Ravensight: ingest key refused (invalid_key), sending stopped for this run. Check your gt_live_ key.`
+The queue stays on disk for the next launch.
+
+## Automatic events
+
+Exactly two: `game_started`, queued once when the SDK starts (first in the
+queue, at the real start time; the settings check then decides whether it
+is sent), and `game_exited`, queued once on the quit path. Desktop focus
+loss is not an exit and sends nothing; it flushes.
+
+**iOS and Android.** `os_is_paused()` is true for the one step before the
+game is suspended. On that step the SDK records the time, saves the queue,
+flushes, and writes a small marker (`ravensight_background.json`: the
+session token, its expiry and that time). No event. On the next step the
+marker is deleted; after `sessionTimeout` seconds (30 minutes by default)
+away, `game_exited` is queued at the time the player left, under the old
+session, and a new session starts with `game_started`. A gap of more than
+10 seconds between steps with no pause seen is treated the same way. A cold
+launch that finds an unexpired marker (the app was killed in the
+background) sends one `game_exited` under the old token, once, and deletes
+the marker whatever the answer.
+
+Timestamps are unix milliseconds, taken when the event happened.
+
+## Levels and deaths
+
+Give a level or death event a reserved `rs_kind` so the Levels view reads
+it without setup: `level_start`, `level_complete`, `death` or `none`.
+
+```gml
+ravensight_track("boss_defeated", { rs_kind: "level_complete", level: "forest_1" });
+ravensight_track("fell_in_pit", { rs_kind: "death", level: "forest_1" });
+```
+
+Keys starting with `rs_` are reserved for the SDK and the platform.
+
+## Typed events
+
+```gml
+ravensight_purchase(499, "usd", "gems", "gem_pack_small");   // 4.99 in minor units
+ravensight_resource("source", "gold", 50, { itemType: "quest" });
+ravensight_progression("complete", "forest_1", { score: 1200 });
+```
+
+## Errors
+
+- `ravensight_track_error(severity, message, opts)` sends an error you
+  report yourself: `rs_kind = "error"`, the severity (`debug`, `info`,
+  `warning`, `error`, `critical`), the message cut to 200 characters and
+  `opts.stack` to 2,000. `opts.errorType` names the error's type. It is
+  sent as written; the server scrubs it.
+- **Automatic capture** is on by default through
+  `exception_unhandled_handler`. An unhandled exception ends a GameMaker
+  game, so the SDK saves it (scrubbed on the device first: emails, tokens
+  and keys, IP addresses, home folder names, URL queries) and sends it on
+  the next launch as `rs_source = "uncaught"`. At most 5 such records are
+  kept, for 30 days; an opt-out or a reset deletes them.
+- A handler your game set before `ravensight_init` still runs after the
+  SDK's and decides the exit code. With no handler of yours, GameMaker's
+  own error box is replaced by a line in the debug output, because the
+  engine shows its box only when no handler is set. Pass
+  `captureErrors: false` to keep the box.
+- Limits per session: 30 captures, 3 for one message pattern, 6 a minute.
+  Captures are held until the session answer says your game's capture
+  switch is on, and discarded unsent when it is off.
+- GameMaker has no hook on its log, so this SDK sends no log trail.
+
+## Delivery
+
+- Events are batched: a request goes out `flushInterval` seconds after the
+  first waiting event, at once when 50 are waiting, on
+  `ravensight_flush()`, on the move to the background and on quit. At most
+  50 events per request.
+- **Saved queue.** Unsent events are written to
+  `ravensight_queue-<16 hex>.json` in the game's save area (one file per
+  ingest key, named by a hash of the key) whenever the queue changes, at
+  most once a step. The file is written to a temporary name and renamed;
+  `file_rename` cannot replace a file, so the old one is deleted first and
+  a read falls back to the temporary copy. At most 500 events are kept,
+  oldest dropped first, and events older than 89 days are dropped when it
+  is read. An event leaves the file only after a 2xx answer, or a 400 that
+  refuses it.
+- **Origin.** Each session's events are saved with the session answer's
+  `origin`, and a later launch sends them with it, so the server files them
+  under the session, build and platform they happened in. The origin's
+  `stamp` is a credential for that old session, kept only in the queue file.
+- **Compression.** On native exports a body of 1,024 bytes or more is sent
+  gzip compressed: `buffer_compress` makes a zlib stream and the SDK
+  rewraps the same deflate data as gzip, sent as a buffer body. HTML5
+  exports send plain text.
+- **Signing.** When the session answer has `signing` (public keys), every
+  batch carries `X-Ravensight-Timestamp` and an HMAC-SHA256
+  `X-Ravensight-Signature` over the uncompressed body. The secret stays in
+  memory.
+- **Retries.** 10 seconds, doubling to 5 minutes, each wait multiplied by a
+  random factor from 0.5 up to 1. A 429, or a 503 with Retry-After, waits
+  exactly the server's time. A batch 401 opens a new session once.
+- **Refusals.** A 400 naming one event by `index` drops that event; a
+  `batch_too_large` or 413 halves the batch; any other 400 drops the
+  request's events. A refused key or the kill switch stops the SDK for the
+  run.
+- Every event carries an `rs_event_id`, so a resend within the server's
+  duplicate window is recognised and not stored twice.
+
+## Ads and attribution
+
+```gml
+// a paid impression: revenue in micros as a digit string, never a float
+ravensight_track_ad_revenue("admob", "rewarded", "level_end", "1500", "USD");
+// from a mediation callback's revenue in major units
+ravensight_track_ad_revenue("applovin", "interstitial", "menu", ravensight_micros_from_revenue(0.0015), "USD");
+ravensight_track_ad("admob", "banner", "clicked", {});
+// where this install came from, sent once per install
+ravensight_set_attribution({ source: "organic" });
+```
+
+Pass `ravensight_get_device_id()` to an attribution partner as its
+customer user id before the partner's SDK starts.
+
+## Remote config and experiments
+
+`ravensight_get_config("player_speed", 3)` returns the value from the last
+fetched config, or the fallback (also when the value is of another type).
+The first read in a session marks every running experiment as exposed:
+from then on each event carries `rs_exp_<key> = <variant>`, and one
+`rs_exposure` event is sent. A fetch alone tags nothing.
+
+## What it sends, and what it does not
+
+- **A random device id per install**: 32 hex characters, a dash and the OS
+  name, saved in the game's save area. GameMaker has no system random
+  source, so it is a SHA-256 over the time, the timer and the generator's
+  state; it is unique per install, never derived from hardware or an
+  account, and `ravensight_reset_device_id()` replaces it.
+- **The events you track**, with a timestamp, your game version and the OS.
+- **Device fields on the session**, from `os_get_info()` where the
+  platform reports them without a prompt: the model and OS version on
+  Android and iOS, the GPU name on Android, Windows, macOS and Linux, and
+  the OS version on Windows and macOS. Never the iOS device name and never
+  a device identifier. Country is never sent by the SDK.
+- **Error text** as described in "Errors", scrubbed on the device when it
+  is captured automatically.
+- **No advertising identifier, no names, no emails, no accounts.**
+
+A game using it needs no tracking permission prompt. The
+[privacy label section of the docs](https://ravensight.io/docs/#privacy-label)
+has the answers for the store forms. Ravensight ships no consent screen;
+wire yours to `ravensight_set_tracking_enabled` and
+`ravensight_reset_device_id`. To send nothing until the player agrees, pass
+`consent: "opt_in"`.
+
+## Telling players
+
+You do not need a permission prompt, but saying what the game sends is good
+manners. A paragraph your game can show, in a settings screen or on its
+store page:
+
+> This game sends anonymous gameplay events (what happens in the game, never
+> who you are) to Ravensight so we can improve it. You can turn this off in
+> Settings at any time.
+
+And the toggle behind "turn this off":
+
+```gml
+// an "Analytics" switch in your settings screen
+function set_analytics(_on) {
+	ravensight_set_tracking_enabled(_on); // remembered across launches
+}
+
+// a "Forget me" button: a fresh random identity from now on
+function forget_me() {
+	ravensight_reset_device_id();
+}
+```
+
+## Playtest
+
+A Ravensight playtest run passes a token and a run id, read from the
+environment (`RAVENSIGHT_PLAYTEST_TOKEN`, `RAVENSIGHT_PLAYTEST_RUN_ID`,
+`RAVENSIGHT_PLAYTEST_JOB_ID`, `RAVENSIGHT_PLAYTEST_PERSONA`) or the command
+line (`--ravensight-playtest-token=`, `--ravensight-playtest-run-id=`). In
+a playtest run the device id is `pt-<runId>` in memory only, every request
+carries `X-Ravensight-Playtest`, nothing is written, and the saved opt-out
+is ignored. A token without a run id never runs as a real player.
+
+## HTML5 and GX.games
+
+The same GML runs in a browser export. Requests are cross-origin, so the
+API must answer the browser's preflight for the SDK's headers; bodies go
+uncompressed. Not yet run in a browser.
+
+## Compatibility
+
+| Target | State |
+|---|---|
+| All | Logic tested under Node 24 through stand-ins for the GameMaker built-ins |
+| Windows, macOS, Linux, iOS, Android, HTML5, consoles | Not yet compiled by GameMaker or run on a device |
+
+See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what each GameMaker API
+gives and where the SDK degrades.
+
+## Running the tests
+
+```sh
+node --test test/*.test.mjs
+```
+
+GameMaker has no headless command line runner, so `test/gml-runtime.mjs`
+loads the shipped `.gml` files into Node with three mechanical rewrites
+(`#macro`, the unsigned shift, the `[$`/`[?` accessors) and stand-ins for
+the built-ins they call. The tests cover the delivery contract's signing,
+size and scrub vectors, the core state machine and the glue.
+`test/gml-lint.test.mjs` fails on any JavaScript-only syntax or any call to
+a function that is neither the SDK's nor a GameMaker built-in. This proves
+the logic, not the engine: a difference between a stand-in and the real
+runner is not caught here. CI runs it (`.github/workflows/test.yml`).
+
+## License
+
+MIT. See [LICENSE](LICENSE).

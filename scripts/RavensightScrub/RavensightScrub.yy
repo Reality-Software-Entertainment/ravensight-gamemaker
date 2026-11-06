@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"RavensightScrub",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"RavensightScrub",
+  "parent":{
+    "name":"Ravensight",
+    "path":"folders/Ravensight.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}
