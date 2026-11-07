@@ -183,7 +183,7 @@ function __rs_core_new(_deps) {
 
 /// Events: session_ready, session_failed, status_changed, tracking_disabled,
 /// events_flushed, flush_failed, feedback_submitted, feedback_failed,
-/// event_tracked, config_ready.
+/// event_tracked, config_ready, capture_changed.
 function __rs_core_on(_c, _name, _fn) {
 	if (!variable_struct_exists(_c.listeners, _name)) _c.listeners[$ _name] = [];
 	array_push(_c.listeners[$ _name], _fn);
@@ -621,12 +621,21 @@ function __rs_core_enqueue(_c, _name, _data, _timestamp) {
 		__rs_core_emit(_c, "flush_failed", "event_too_large");
 		return undefined;
 	}
+	// Full (the shared error queue rules): an incoming automatic capture
+	// evicts the oldest queued capture, or is dropped itself; it never evicts
+	// a gameplay event. Gameplay evicts the oldest capture first, then the
+	// oldest gameplay event. Nothing in the batch in flight is ever evicted,
+	// because its answer removes the front of the queue by count.
 	var _automatic = __rs_is_automatic_error(_eventData);
 	while (array_length(_c.pending) >= __rs_core_queue_cap(_c)) {
-		var _oldestError = __rs_core_first_error(_c);
+		var _victim = __rs_core_first_error(_c);
+		if (_victim < 0 && !_automatic) {
+			var _floor = _c.flushInProgress ? _c.inflightSize : 0;
+			if (_floor < array_length(_c.pending)) _victim = _floor;
+		}
 		_c.stats.dropped_overflow += 1;
-		if (_automatic && _oldestError < 0) return undefined;
-		array_delete(_c.pending, _oldestError >= 0 ? _oldestError : 0, 1);
+		if (_victim < 0) return undefined;
+		array_delete(_c.pending, _victim, 1);
 	}
 	var _position = array_length(_c.pending);
 	if (!_automatic) {
@@ -771,8 +780,8 @@ function __rs_core_on_batch(_c, _status, _body, _headers, _ctx) {
 }
 
 /// 400, 413 and 415 for the `_size` events at the front: an indexed 400
-/// drops that event; batch_too_large or 413 halves; 415 (or a 413 for one)
-/// resends plain once, then drops; a per-event 400 with no index halves to
+/// drops that event; batch_too_large or 413 halves; a 413 for one drops it;
+/// 415 resends plain once, then drops; a per-event 400 with no index halves to
 /// one and drops it; any other 400 drops the request's events.
 function __rs_core_on_batch_refused(_c, _status, _code, _parsed, _size) {
 	var _reason = _code != "" ? _code : "http_" + string(_status);
@@ -784,7 +793,15 @@ function __rs_core_on_batch_refused(_c, _status, _code, _parsed, _size) {
 		__rs_core_count_refused(_c, 1, _reason);
 		return;
 	}
-	if (_status == 415 || (_status == 413 && _size <= 1)) {
+	// A 413 for one event is a 400 for that event: dropped, never retried as
+	// it was. A 415 is resent uncompressed once.
+	if (_status == 413 && _size <= 1) {
+		_c.sendPlain = false;
+		__rs_core_drop_front(_c, _size);
+		__rs_core_count_refused(_c, _size, _reason);
+		return;
+	}
+	if (_status == 415) {
 		if (!_c.sendPlain) { _c.sendPlain = true; return; }
 		_c.sendPlain = false;
 		__rs_core_drop_front(_c, _size);
@@ -996,7 +1013,7 @@ function __rs_core_load_queue(_c) {
 				if (!is_struct(_e) || !is_string(_e[$ "event"]) || _e.event == "" || !is_numeric(_e[$ "timestamp"])) continue;
 				var _ms = _e.timestamp >= 1e11 ? _e.timestamp : _e.timestamp * 1000;
 				if (_ms < _cutoff) { _tooOld += 1; continue; }
-				array_push(_loaded, { event: _e.event, data: is_struct(_e[$ "data"]) ? _e.data : {}, timestamp: _e.timestamp, origin: _origin, adopt: false });
+				array_push(_loaded, { event: _e.event, data: is_struct(_e[$ "data"]) ? __rs_persistable(_e.data) : {}, timestamp: _e.timestamp, origin: _origin, adopt: false });
 			}
 		}
 	}
@@ -1034,9 +1051,18 @@ function __rs_core_save_queue(_c, _stopping) {
 			array_push(_groups, _group);
 			_last = _session;
 		}
-		array_push(_groups[array_length(_groups) - 1].events, { event: _e.event, timestamp: _e.timestamp, data: _e.data });
+		array_push(_groups[array_length(_groups) - 1].events, { event: _e.event, timestamp: _e.timestamp, data: __rs_persistable(_e.data) });
 	}
 	_c.deps.replace(_name, __rs_json_encode({ version: 2, groups: _groups }));
+}
+
+/// An event's data as it may be written to disk: rs_trail is never
+/// persisted (the shared error queue rules); the rs_source flag is kept.
+function __rs_persistable(_data) {
+	if (!is_struct(_data) || !variable_struct_exists(_data, "rs_trail")) return _data;
+	var _out = __rs_merged(_data);
+	variable_struct_remove(_out, "rs_trail");
+	return _out;
 }
 
 function __rs_core_delivery_stats(_c) {
@@ -1182,6 +1208,7 @@ function __rs_core_apply_exposure(_c, _data) {
 function __rs_core_adopt_error_capture(_c, _value) {
 	if (!is_struct(_value)) return;
 	_c.errorCapture = { enabled: _value[$ "enabled"] != false, trail: _value[$ "trail"] == true };
+	__rs_core_emit(_c, "capture_changed", _c.errorCapture);
 	var _held = _c.bootErrors;
 	_c.bootErrors = [];
 	_c.deps.remove(__RS_FILE_PENDING_ERRORS);

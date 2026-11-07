@@ -5,7 +5,8 @@
 //  1. a URL loses its query, fragment and any user:password@
 //  2. Bearer tokens, JWT-shaped strings and gt_ keys become [token]
 //  3. an email address becomes [email]
-//  4. C:\Users\<name>, /Users/<name> and /home/<name> become ~
+//  4. C:\Users\<name>, C:\Documents and Settings\<name>, /Users/<name>
+//     and /home/<name> become ~ (a name may hold spaces)
 //  5. IPv4, full IPv6 and compressed IPv6 with a digit become [ip]
 //  6. a run of 32 or more of [A-Za-z0-9+/=_-] with a digit becomes [token],
 //     unless it is a path of path words
@@ -154,34 +155,42 @@ function __rs_rule_email(_s, _i) {
 	return -1;
 }
 
+/// A home folder name may hold spaces; it stops at a separator, a quote,
+/// <, >, : or a line break. Returns the end, or -1 for an empty name.
+function __rs_home_name_end(_s, _j) {
+	var _start = _j;
+	while (true) {
+		var _b = __rs_at(_s, _j);
+		if (_b < 0 || __rs_is_slash(_b) || _b == 39 || _b == 34 || _b == 60 || _b == 62 || _b == 58 || _b == 13 || _b == 10) break;
+		_j += 1;
+	}
+	return _j == _start ? -1 : _j;
+}
+
+// \b[A-Za-z]:[\\/](?:Users|Documents and Settings)[\\/][^/\\'"<>:\r\n]+ (case-insensitive)
 function __rs_rule_home_windows(_s, _i) {
 	if (!__rs_is_alpha(__rs_at(_s, _i)) || !__rs_boundary_before(_s, _i)) return -1;
 	if (__rs_at(_s, _i + 1) != 58 || !__rs_is_slash(__rs_at(_s, _i + 2))) return -1;
-	if (!__rs_has(_s, _i + 3, "users", true) || !__rs_is_slash(__rs_at(_s, _i + 8))) return -1;
-	var _start = _i + 9;
-	var _e = _start;
-	while (true) {
-		var _b = __rs_at(_s, _e);
-		if (_b < 0 || __rs_is_slash(_b) || __rs_is_space(_b) || _b == 39 || _b == 34) break;
-		_e += 1;
+	var _folders = ["users", "documents and settings"];
+	for (var _f = 0; _f < 2; _f++) {
+		var _after = _i + 3 + string_length(_folders[_f]);
+		if (__rs_has(_s, _i + 3, _folders[_f], true) && __rs_is_slash(__rs_at(_s, _after))) {
+			var _e = __rs_home_name_end(_s, _after + 1);
+			if (_e >= 0) return { stop: _e, out: [126] };
+		}
 	}
-	if (_e == _start) return -1;
-	return { stop: _e, out: [126] };
+	return -1;
 }
 
+// \/(?:Users|home)\/[^/\\'"<>:\r\n]+
 function __rs_rule_home_unix(_s, _i) {
 	if (__rs_at(_s, _i) != 47) return -1;
 	var _j;
 	if (__rs_has(_s, _i + 1, "Users/", false)) _j = _i + 7;
 	else if (__rs_has(_s, _i + 1, "home/", false)) _j = _i + 6;
 	else return -1;
-	var _e = _j;
-	while (true) {
-		var _b = __rs_at(_s, _e);
-		if (_b < 0 || _b == 47 || __rs_is_space(_b) || _b == 39 || _b == 34) break;
-		_e += 1;
-	}
-	if (_e == _j) return -1;
+	var _e = __rs_home_name_end(_s, _j);
+	if (_e < 0) return -1;
 	return { stop: _e, out: [126] };
 }
 

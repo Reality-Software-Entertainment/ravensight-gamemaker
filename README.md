@@ -183,7 +183,24 @@ ravensight_progression("complete", "forest_1", { score: 1200 });
 - Limits per session: 30 captures, 3 for one message pattern, 6 a minute.
   Captures are held until the session answer says your game's capture
   switch is on, and discarded unsent when it is off.
-- GameMaker has no hook on its log, so this SDK sends no log trail.
+- GameMaker has no hook on its log, so this SDK sends no log trail, and an
+  `rs_trail` key is never written to disk: it is stripped before the queue
+  is saved and from anything read back.
+- The handler is in place only with a key and after consent (with
+  `consent: "opt_in"`, at the yes). An opt-out, or your game's capture
+  switch being off, hands back the handler that was there before, or
+  GameMaker's own.
+- **The queue under a storm.** Gameplay events (a manual
+  `ravensight_track_error` included) go before automatic captures in every
+  batch. When the queue is full, an incoming capture evicts the oldest
+  capture or is dropped itself; it never evicts a gameplay event, and
+  nothing in the batch in flight is ever evicted.
+- Opting out or resetting the device id deletes the saved queue (captures
+  included), any pending error records and any temporary `.tmp` copies.
+- **Backups.** The queue and pending error records live in the game's save
+  area. GML has no way to mark a file as excluded from iOS or Android
+  backups, so they can be included in a device backup; a game that must
+  exclude them sets the attribute in a native extension.
 
 ## Delivery
 

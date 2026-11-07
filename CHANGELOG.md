@@ -6,6 +6,14 @@ First release.
 
 ### Added
 
+- The shared error queue rules: gameplay before captures in every batch;
+  a capture evicts only the oldest capture, never gameplay or the batch in
+  flight; `rs_trail` is never persisted; opt-out and reset delete persisted
+  captures and temporary files. The exception handler is installed only
+  after consent and handed back on opt-out or when capture is off. Scrub
+  vectors at version 6 (home folder names with spaces,
+  `Documents and Settings`).
+
 - Sessions, batched events and the saved queue (version 2 format, one file
   per ingest key, temporary file and rename, origin per session, 500
   events, 89 days).

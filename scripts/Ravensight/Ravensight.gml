@@ -42,7 +42,8 @@ function ravensight_init(_options) {
 		timerAnchor: 0,
 		lastStepMs: undefined,
 		pausedAt: undefined,
-		previousHandler: undefined
+		previousHandler: undefined,
+		installed: false
 	};
 	global.__ravensight = _g;
 	if (_options[$ "enabled"] == false) {
@@ -73,8 +74,27 @@ function ravensight_init(_options) {
 	_g.core = __rs_core_new(_deps);
 	if (!instance_exists(obj_ravensight)) instance_create_depth(0, 0, 0, obj_ravensight);
 	__rs_core_start(_g.core);
-	if (_g.core.captureErrors) {
+	__rs_glue_sync_capture();
+	// A yes after opt_in or an opt-out, or the game's capture switch, changes
+	// whether the handler should be in place.
+	__rs_core_on(_g.core, "status_changed", function(_reason) { __rs_glue_sync_capture(); });
+	__rs_core_on(_g.core, "capture_changed", function(_switches) { __rs_glue_sync_capture(); });
+}
+
+/// The exception handler is in place only with a key, after consent, and
+/// while the game's capture switch is not known to be off. Taking it out
+/// gives back the handler that was there before (or GameMaker's own).
+function __rs_glue_sync_capture() {
+	var _c = __rs_glue_core();
+	if (is_undefined(_c)) return;
+	var _g = global.__ravensight;
+	var _want = _c.captureErrors && _c.trackingEnabled && !(is_struct(_c.errorCapture) && !_c.errorCapture.enabled);
+	if (_want && !_g.installed) {
 		_g.previousHandler = exception_unhandled_handler(__rs_glue_on_exception);
+		_g.installed = true;
+	} else if (!_want && _g.installed) {
+		exception_unhandled_handler(_g.previousHandler);
+		_g.installed = false;
 	}
 }
 
@@ -394,7 +414,11 @@ function __rs_glue_on_exception(_ex) {
 				for (var _i = 0; _i < array_length(_ex.stacktrace); _i++) _stack += (_i > 0 ? "\n" : "") + string(_ex.stacktrace[_i]);
 			}
 			var _message = is_string(_ex[$ "message"]) ? _ex.message : "unhandled exception";
-			__rs_core_save_pending_error(_c, { source: "uncaught", severity: "error", message: _message, stack: _stack, errorType: "UnhandledException" });
+			// Never capture the SDK's own failures: the top frame is an __rs_
+			// function. The game's own handler still runs below.
+			var _top = string_copy(_stack, 1, string_pos("\n", _stack + "\n") - 1);
+			var _own = string_pos("__rs_", _top) > 0;
+			if (!_own) __rs_core_save_pending_error(_c, { source: "uncaught", severity: "error", message: _message, stack: _stack, errorType: "UnhandledException" });
 			__rs_core_save_queue(_c, true);
 		} catch (_ignored) {
 		}

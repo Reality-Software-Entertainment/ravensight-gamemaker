@@ -187,6 +187,8 @@ function __rs_micros_from_revenue(_value) {
 function __rs_error_build(_info, _scrub) {
 	var _data = __rs_merged(_info[$ "props"]);
 	_data.rs_kind = "error";
+	// The fingerprint is the server's; a client rs_fp is never sent.
+	if (variable_struct_exists(_data, "rs_fp")) variable_struct_remove(_data, "rs_fp");
 	var _severities = ["debug", "info", "warning", "error", "critical"];
 	_data.rs_severity = __rs_in(_severities, _info[$ "severity"]) ? _info.severity : "error";
 	var _message = is_string(_info[$ "message"]) ? _info.message : (is_undefined(_info[$ "message"]) ? "" : string(_info.message));
@@ -248,10 +250,11 @@ function __rs_error_limiter_allow(_l, _now, _info) {
 		_l.refilledAt = _now;
 	}
 	if (_l.tokens < 1) return false;
-	var _stack = is_string(_info[$ "stack"]) ? _info.stack : "";
+	// The dedupe key works on the fields cut to 4 times their limits.
+	var _stack = is_string(_info[$ "stack"]) ? __rs_cut(_info.stack, 8000) : "";
 	var _newline = string_pos("\n", _stack);
 	var _frame = _newline > 0 ? string_copy(_stack, 1, _newline - 1) : _stack;
-	var _key = (is_string(_info[$ "errorType"]) ? _info.errorType : "") + "|" + __rs_error_template(_info[$ "message"]) + "|" + _frame;
+	var _key = (is_string(_info[$ "errorType"]) ? __rs_cut(_info.errorType, 400) : "") + "|" + __rs_error_template(is_string(_info[$ "message"]) ? __rs_cut(_info.message, 800) : "") + "|" + _frame;
 	var _seen = is_numeric(_l.perKey[$ _key]) ? _l.perKey[$ _key] : 0;
 	if (_seen >= 3) return false;
 	_l.perKey[$ _key] = _seen + 1;

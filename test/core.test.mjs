@@ -596,3 +596,85 @@ test('a pending error from a run that ended goes on the next launch; opt-out del
   out.g.__rs_core_set_tracking_enabled(out.c, false);
   assert.equal(out.files['ravensight_pending_errors.json'], undefined);
 });
+
+// ------------------------------------------- the shared error queue rules
+
+test('queue rule 1: within a flush, gameplay goes before captures; a manual trackError is gameplay', () => {
+  const h = harness();
+  h.boot({ errorCapture: { enabled: true } });
+  h.answer('/track/batch', 202, {});
+  h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: 'auto' });
+  h.g.__rs_core_track_error(h.c, 'error', 'manual', undefined);
+  h.g.__rs_core_track(h.c, 'gameplay', {});
+  h.g.__rs_core_flush(h.c);
+  assert.equal(h.body(h.sent()[0]).events.map(e => `${e.event}:${e.data.rs_source}`).join(','), 'error:undefined,gameplay:undefined,error:uncaught');
+});
+
+test('queue rule 2: a capture evicts the oldest capture, or is dropped; it never evicts gameplay', () => {
+  const h = harness({ maxQueueSize: 3 });
+  h.boot({ errorCapture: { enabled: true } });
+  h.answer('/track/batch', 202, {});
+  h.g.__rs_core_track(h.c, 'g1', {});
+  h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: 'first', errorType: 'A' });
+  h.g.__rs_core_track(h.c, 'g2', {});
+  h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: 'second', errorType: 'B' });
+  assert.equal(h.pendingNames(), 'g1,g2,error');
+  assert.equal(h.c.pending[2].data.rs_message, 'second');
+  h.g.__rs_core_track(h.c, 'g3', {});
+  assert.equal(h.pendingNames(), 'g1,g2,g3');
+  h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: 'third', errorType: 'C' });
+  assert.equal(h.pendingNames(), 'g1,g2,g3');
+});
+
+test('queue rule 2: nothing in flight is evicted, so the answer removes the right events', () => {
+  const h = harness({ maxQueueSize: 3 });
+  h.boot({ errorCapture: { enabled: true } });
+  h.answer('/track/batch', 202, {});
+  h.g.__rs_core_track(h.c, 'a', {});
+  h.g.__rs_core_track(h.c, 'b', {});
+  h.g.__rs_core_flush(h.c);
+  assert.equal(h.c.inflightSize, 2);
+  h.g.__rs_core_track(h.c, 'c', {});
+  h.g.__rs_core_track(h.c, 'd', {});
+  assert.equal(h.pendingNames(), 'a,b,d');
+  h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: 'x' });
+  assert.equal(h.pendingNames(), 'a,b,d');
+  h.answer('/track/batch', 202, {});
+  assert.equal(h.pendingNames(), 'd');
+});
+
+test('queue rule 3: rs_trail is never written to the queue file, nor restored from it', () => {
+  const h = harness();
+  h.boot();
+  h.answer('/track/batch', 500, {});
+  h.g.__rs_core_track(h.c, 'error', { rs_kind: 'error', rs_source: 'uncaught', rs_message: 'm', rs_trail: '+1 info line' });
+  h.update();
+  const saved = h.files[h.g.__rs_queue_file(KEY)];
+  assert.ok(!saved.includes('rs_trail'));
+  assert.ok(saved.includes('"rs_source":"uncaught"'));
+  assert.equal(h.c.pending.at(-1).data.rs_trail, '+1 info line', 'kept in memory');
+  const files = { [h.g.__rs_queue_file(KEY)]: JSON.stringify({ version: 2, groups: [{ events: [{ event: 'error', timestamp: 1799999999000, data: { rs_kind: 'error', rs_source: 'uncaught', rs_trail: 'old' } }] }] }) };
+  const again = harness({ files });
+  again.g.__rs_core_start(again.c);
+  assert.equal(again.c.pending[0].data.rs_trail, undefined);
+});
+
+test('a 413 for one event drops it, never retried as it was; a client rs_fp is never sent', () => {
+  const h = harness();
+  h.boot();
+  h.answer('/track/batch', 202, {});
+  h.g.__rs_core_track(h.c, 'e1', {});
+  h.g.__rs_core_track(h.c, 'e2', {});
+  h.g.__rs_core_flush(h.c);
+  h.answer('/track/batch', 413, {});
+  assert.equal(h.names(h.sent()[0]), 'e1', 'a 413 halves');
+  h.answer('/track/batch', 413, {});
+  assert.equal(h.names(h.sent()[0]), 'e2');
+  assert.equal(h.g.__rs_core_delivery_stats(h.c).dropped_refused, 1);
+  h.g.__rs_core_track_error(h.c, 'error', 'm', { props: { rs_fp: 'v1:0000000000000000' } });
+  assert.equal(h.c.pending.at(-1).data.rs_fp, undefined);
+  const big = 'a'.repeat(100000);
+  h.g.__rs_core_adopt_error_capture(h.c, { enabled: true });
+  assert.equal(h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: big, stack: big }), true);
+  assert.equal(h.c.pending.at(-1).data.rs_message.length, 200);
+});

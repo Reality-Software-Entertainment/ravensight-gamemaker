@@ -201,3 +201,49 @@ test('reset returns a new id and deletes the saved queue', () => {
   assert.ok(before);
   assert.equal(text(w, queueName(w)), undefined);
 });
+
+// ------------------------------------------- the shared error queue rules
+
+test('queue rule 3: opt-out and a reset delete persisted captures, pending records and any .tmp file', () => {
+  for (const action of ['optout', 'reset']) {
+    const w = boot();
+    answer(w, '/track/batch', 500, {});
+    w.gml.__rs_core_capture_error(w.gml.global.__ravensight.core, { source: 'uncaught', message: 'boom' });
+    step(w, 0.016);
+    const queue = queueName(w);
+    assert.match(text(w, queue), /"rs_source":"uncaught"/, 'the capture was persisted');
+    for (const name of [queue + '.tmp', 'ravensight_pending_errors.json', 'ravensight_pending_errors.json.tmp']) w.files.set(name, Buffer.from('x'));
+    if (action === 'optout') w.gml.ravensight_set_tracking_enabled(false); else w.gml.ravensight_reset_device_id();
+    for (const name of [queue, queue + '.tmp', 'ravensight_pending_errors.json', 'ravensight_pending_errors.json.tmp']) {
+      assert.equal(w.files.has(name), false, `${action} deletes ${name}`);
+    }
+  }
+});
+
+test('the exception handler: not before consent, in place at the yes, handed back on opt-out or a switch that is off', () => {
+  const w = createWorld();
+  const mine = () => 3;
+  w.exceptionHandler = mine;
+  w.gml.ravensight_init({ ingestKey: KEY, consent: 'opt_in' });
+  assert.equal(w.exceptionHandler, mine, 'nothing installed before consent');
+  w.gml.ravensight_set_tracking_enabled(true);
+  assert.notEqual(w.exceptionHandler, mine, 'installed at the yes');
+  w.gml.ravensight_set_tracking_enabled(false);
+  assert.equal(w.exceptionHandler, mine, 'the game handler is back after an opt-out');
+  const off = createWorld();
+  off.gml.ravensight_init({ ingestKey: KEY });
+  assert.ok(off.exceptionHandler);
+  answer(off, '/settings', 200, { trackingEnabled: true, errorCapture: { enabled: false, trail: false } });
+  assert.equal(off.exceptionHandler, undefined, 'GameMaker\'s own handler is back when capture is off');
+});
+
+test('an exception whose top frame is the SDK is not captured; the game handler still runs', () => {
+  const w = createWorld();
+  let ran = 0;
+  w.exceptionHandler = () => { ran++; return 0; };
+  w.gml.ravensight_init({ ingestKey: KEY });
+  answer(w, '/settings', 200, { trackingEnabled: true, errorCapture: { enabled: true } });
+  w.exceptionHandler({ message: 'oops', stacktrace: ['gml_Script___rs_core_track (line 5)', 'gml_Object_obj_player_Step_0 (line 3)'] });
+  assert.equal(ran, 1);
+  assert.equal(text(w, 'ravensight_pending_errors.json'), undefined);
+});
