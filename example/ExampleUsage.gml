@@ -19,6 +19,11 @@ ravensight_track("level_start", { level: "forest_1", rs_kind: "level_start" });
 // Remote config with a fallback.
 global.player_speed = ravensight_get_config("player_speed", 3);
 
+// After your game's own sign-in, a random id stored with the account (never
+// an email, a name or a sequential key); on sign-out, reset it.
+// ravensight_identify(account_analytics_id);
+// ravensight_reset_identity();
+
 // An "Analytics" switch in your settings screen: the choice is saved.
 // ravensight_set_tracking_enabled(!ravensight_is_tracking_enabled());
 

@@ -1,7 +1,7 @@
 # GameMaker: feasibility against the SDK contract
 
 Checked on 2026-11-06 against the GameMaker manual (manual.gamemaker.io,
-monthly). GameMaker was not installed here and has no headless command line
+monthly), and on 2026-11-19 for identify and campaign links. GameMaker was not installed here and has no headless command line
 runner, so nothing below was observed in the engine: "documented" means the
 manual says so. The SDK's logic was run under Node through stand-ins for
 these built-ins (see the README, "Running the tests").
@@ -20,7 +20,9 @@ these built-ins (see the README, "Running the tests").
 | JSON that escapes correctly | `json_parse`; `json_stringify` gives no control of number format or key handling. | Possible: the SDK has its own encoder (escapes, whole numbers without exponents) and parses with `json_parse` inside `try`. |
 | Error capture | `exception_unhandled_handler(method)` returns the previous handler; the struct has `message`, `longMessage`, `script`, `line`, `stacktrace`; the game still closes after it; setting a handler suppresses the default error message. | Possible with one change of behaviour: installed only after consent and handed back (`exception_unhandled_handler(previous)`) on opt-out or when capture is off. The record is saved for the next launch and a previous handler is called. With no previous handler, the default error box no longer shows while the SDK's handler is in place (the long message goes to the debug output). `captureErrors: false` keeps the box. No log hook, so no trail. |
 | Device fields | `os_get_info()` ds_map: Android `MODEL`, `RELEASE`, `GL_RENDERER`; iOS `model`, `systemVersion` (and `name`, the user's device name, never read); Windows `video_adapter_description`; macOS and Linux `gl_renderer_string`; HTML5 returns -1. `os_version` on desktop. | Possible where reported. |
-| Playtest command line | `environment_get_variable`, `parameter_count`, `parameter_string`. | Possible on desktop. |
+| Playtest command line | `environment_get_variable`, `parameter_count`, `parameter_string`: parameter 0 is the executable, the parameters run from 1 to `parameter_count()`. | Possible on desktop. |
+| Identify (salted hash of the account id) | Strings are UTF-8; `string_byte_length` counts bytes. No HMAC (see above). Reals compare within an epsilon, 0.00001 by default, which `math_set_epsilon` can set to 0; `string()` of a real gives decimals or an exponent. | Possible: the SDK's own HMAC-SHA256 over the UTF-8 bytes a `buffer_text` write gives, checked against the identify vectors (CJK, an emoji outside the BMP, a message longer than the 64-byte block). A whole number is checked with the epsilon at 0 and turned into digits one at a time, never with `string()`; past 2^53 - 1 it is refused. The identity file uses the same replace as the queue. |
+| Campaign link from the page address | The manual for `parameter_count` and `parameter_string`: "Note that this function works on the HTML5 platform, retrieving the URL parameters." | Possible in an HTML5 export, not run in a browser: the first `rs_link=` parameter, read once at init. Other exports have no page address; the game passes the id from its own deep link handling with `ravensight_set_campaign_link`. |
 | Packaging | A local package `.yymps` (Tools > Create Local Package, Import Local Package), or resources added by hand. | The repository ships the resources (`.gml` and `.yy`). The `.yymps` is made in the IDE from a project that imported them; not done here (no IDE). The `.yy` files follow the 2.3+ resource format but have not been loaded by the IDE. |
 
 ## Contract items degraded

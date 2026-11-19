@@ -1,7 +1,8 @@
 # Ravensight for GameMaker
 
 Player analytics for GameMaker games: sessions, events, retention, levels,
-errors, ads and attribution, remote config and experiments, sent to
+errors, ads and attribution, remote config and experiments, players who
+sign in and campaign links, sent to
 [Ravensight](https://ravensight.io). Plain GML, no extension and no native
 code, so the same scripts serve every export GameMaker's `http_request`
 reaches.
@@ -10,7 +11,7 @@ Preview: not yet verified inside GameMaker; tested with the GML run under
 Node 24 through stand-ins for the GameMaker built-ins it calls (see
 "Running the tests").
 
-Version 0.1.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
+Version 0.2.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
 each GameMaker API gives and where the SDK degrades.
 
 ## Install
@@ -112,6 +113,10 @@ Every request has a 15 second timeout, kept by the SDK because
 | `ravensight_set_tracking_enabled(on)`, `ravensight_is_tracking_enabled()` | The player's choice, saved at once. Works before `ravensight_init`. |
 | `ravensight_reset_device_id()` | A fresh random id; the queue and the session are dropped. Returns the new id. |
 | `ravensight_get_device_id()`, `ravensight_get_session_token()`, `ravensight_is_playtest()` | Identity. The session token is `""` until a session opens; pass it to your game server as `joinToken`. |
+| `ravensight_identify(account_id)` | Link this device to your game's own account after sign-in. Returns `true`, or `false` with one warning. See "Identify players who sign in". |
+| `ravensight_reset_identity()`, `ravensight_is_identified()` | Sign-out (a fresh device id, the saved hash deleted), and whether an account is set. |
+| `ravensight_set_campaign_link(link_id)` | Send a Ravensight campaign link id with the next session. Returns `true`, or `false` with one warning. See "Campaign links". |
+| `ravensight_get_refusal_reason()` | Why the last `ravensight_identify` or `ravensight_set_campaign_link` call returned `false`: `not_text`, `empty`, `too_long`, `looks_like_email`, `not_started` or `invalid_link`. `undefined` after a call that returned `true`. |
 | `ravensight_get_status_reason()` | Why nothing is being sent, or `undefined` when ready. |
 | `ravensight_enabled()` | True only while collecting. |
 | `ravensight_get_delivery_stats()` | `dropped_overflow`, `dropped_too_old`, `dropped_refused` since launch. |
@@ -276,6 +281,117 @@ The first read in a session marks every running experiment as exposed:
 from then on each event carries `rs_exp_<key> = <variant>`, and one
 `rs_exposure` event is sent. A fetch alone tags nothing.
 
+## Identify players who sign in
+
+If your game has its own login, call `ravensight_identify()` once the
+player signs in and `ravensight_reset_identity()` when they sign out. One
+person on two devices, or before and after signing in, then counts as one
+player.
+
+```gml
+// after your own sign-in: a random id stored with the account
+ravensight_identify(account.analytics_id);
+
+// on sign-out
+ravensight_reset_identity();
+```
+
+- **What is sent:** a salted hash of the id (`accountHash`, 64 hex
+  characters, HMAC-SHA256 keyed with your game's own salt from the session
+  answer) and the session token, once per session. The raw account id, an
+  email or a name is never sent and never saved; until the first session
+  answer the id is held in memory only.
+- **Pass a random, high-entropy id**, such as a random UUID or a random
+  analytics id you make once for each account and store with it, never a
+  sequential database key, an email, a name or a handle. Your game's salt
+  reaches every copy of the game, so anyone could hash 1, 2, 3 and onward
+  and match a guessable id; a random one cannot be guessed. The hash is
+  still a pseudonymous identifier for the player: declare it in your game's
+  privacy notice.
+- **What is accepted.** A string, used exactly as given (never trimmed or
+  changed), or a whole number used as its decimal digits (`12345`), though
+  a sequential number is exactly the guessable kind. A fraction, a number
+  past 2^53 - 1, a bool, `undefined`, an array or a struct is refused as
+  `not_text`, an empty string as `empty`, more than 256 bytes of UTF-8 as
+  `too_long` (bytes, not characters: 129 `é` are 258 bytes), any `@` as
+  `looks_like_email`, and a call before `ravensight_init` as
+  `not_started`. A refusal returns `false`, prints one warning (never the
+  value) and changes nothing; `ravensight_get_refusal_reason()` says why.
+- **One event per identified session** on your usage balance. The same
+  account again in the same session sends nothing; a refused or failed
+  request is tried once more at the next session, never in a loop. When
+  the server does not offer identify (no salt in the session answer, or a
+  404), nothing is sent until the next launch. Two `no_session` answers in
+  a row stop it until `ravensight_reset_identity()`.
+- **A different account** on the same device first does
+  `ravensight_reset_identity()`, which deletes the saved hash and switches
+  to a fresh device id (as `ravensight_reset_device_id()` does), so the
+  next player is not linked to the last one. `ravensight_reset_device_id()`
+  alone keeps the identity.
+- The hash is saved as `ravensight_identity` in the save area, beside the
+  device id, through the same temporary file and rename as the queue. It
+  never enters the event queue and never delays an event. Without a key,
+  with `enabled: false`, before an opt-in yes, or in a playtest run it is
+  held in memory only; `ravensight_set_tracking_enabled(false)` deletes it.
+  `ravensight_is_identified()` says whether an account is set; the id
+  itself is never readable back.
+
+## Campaign links
+
+A Ravensight campaign link adds `rs_link=<link id>` to the address it
+redirects to.
+
+- **HTML5 export: nothing to call.** At `ravensight_init` the SDK reads the
+  first `rs_link` of the page address through `parameter_count()` and
+  `parameter_string()`, which the GameMaker manual says work on the HTML5
+  platform, retrieving the URL parameters. It goes with the first session
+  the SDK opens.
+- **Other exports: pass it on yourself**, from the address your game was
+  opened with, such as a custom URL scheme or deep link your game already
+  handles. The SDK never reads the command line for it. Call
+  `ravensight_set_campaign_link()` before `ravensight_init` if you can; a
+  later call goes with the next session the SDK opens. A link your game
+  sets before init also wins over the page address in an HTML5 export.
+
+```gml
+// The rs_link value of an address such as
+// mygame://open?rs_link=64b0000000000000000000a1, or "".
+function rs_link_from(_address) {
+	var _query = string_pos("?", _address);
+	if (_query == 0) return "";
+	var _pairs = string_split(string_delete(_address, 1, _query), "&");
+	for (var _i = 0; _i < array_length(_pairs); _i++) {
+		if (string_pos("rs_link=", _pairs[_i]) == 1) return string_delete(_pairs[_i], 1, 8);
+	}
+	return "";
+}
+
+// A desktop game opened through a custom URL scheme that passes the address
+// on its command line:
+for (var _i = 1; _i <= parameter_count(); _i++) {
+	var _link = rs_link_from(parameter_string(_i));
+	if (_link != "") { ravensight_set_campaign_link(_link); break; }
+}
+ravensight_init({ ingestKey: "gt_live_...", gameVersion: "1.0.0" });
+```
+
+`ravensight_set_campaign_link(link_id)` returns `true` when the value is a
+link id (24 hex characters, in any case), which then replaces a link still
+waiting. For anything else it returns `false` with one warning,
+`ravensight_get_refusal_reason()` is `invalid_link`, and nothing changes.
+The id goes lowercased, as `campaignLink`, on the session:
+
+- **Sent once.** Only a session answer with a token clears it, so a failed
+  attempt keeps it for the next one. Later sessions carry none.
+- **Same consent as everything else.** With `consent: "opt_in"` it goes
+  with the first session after the player's yes. An opted out player, a
+  run with `enabled: false` or without a key sends nothing, and a playtest
+  run never sends it.
+- **Nothing is stored.** The id is one your studio made, not personal data.
+- The server keeps it only when it names a link of the same game. The
+  player and the session are then counted on the Campaign links page, by
+  link, and those players open in Player insights.
+
 ## What it sends, and what it does not
 
 - **A random device id per install**: 32 hex characters, a dash and the OS
@@ -283,6 +399,12 @@ from then on each event carries `rs_exp_<key> = <variant>`, and one
   source, so it is a SHA-256 over the time, the timer and the generator's
   state; it is unique per install, never derived from hardware or an
   account, and `ravensight_reset_device_id()` replaces it.
+- **A salted hash of your own account id**, only when your game calls
+  `ravensight_identify()`, once per session (see "Identify players who
+  sign in").
+- **A campaign link id**, once, on the first session after the page
+  address carried one or your game called `ravensight_set_campaign_link()`
+  (see "Campaign links").
 - **The events you track**, with a timestamp, your game version and the OS.
 - **Device fields on the session**, from `os_get_info()` where the
   platform reports them without a prompt: the model and OS version on
@@ -291,7 +413,8 @@ from then on each event carries `rs_exp_<key> = <variant>`, and one
   a device identifier. Country is never sent by the SDK.
 - **Error text** as described in "Errors", scrubbed on the device when it
   is captured automatically.
-- **No advertising identifier, no names, no emails, no accounts.**
+- **No advertising identifier, no names, no emails.** There is no field
+  for them, and `ravensight_identify()` refuses any value containing `@`.
 
 A game using it needs no tracking permission prompt. The
 [privacy label section of the docs](https://ravensight.io/docs/#privacy-label)
@@ -309,6 +432,10 @@ store page:
 > This game sends anonymous gameplay events (what happens in the game, never
 > who you are) to Ravensight so we can improve it. You can turn this off in
 > Settings at any time.
+
+If your game calls `ravensight_identify()`, its events are linked to a
+pseudonymous hash of the player's account, so say that instead of
+"anonymous" and declare the hash in your privacy notice.
 
 And the toggle behind "turn this off":
 
@@ -338,7 +465,10 @@ is ignored. A token without a run id never runs as a real player.
 
 The same GML runs in a browser export. Requests are cross-origin, so the
 API must answer the browser's preflight for the SDK's headers; bodies go
-uncompressed. Not yet run in a browser.
+uncompressed. Identify works the same way, with its file kept in the
+browser's storage like the others. An HTML5 export reads `rs_link` from
+the page address (see "Campaign links"); that path is not checked for
+GX.games. Not yet run in a browser.
 
 ## Compatibility
 

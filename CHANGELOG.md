@@ -1,6 +1,25 @@
 # Changelog
 
-## [0.1.0] - 2026-11-06
+## 0.2.0 - 2026-11-19
+
+Needs a Ravensight server with `POST /identify` and `identify.salt` on the
+session answer; until then identify sends nothing.
+
+### Added
+
+- `ravensight_identify(account_id)`, `ravensight_reset_identity()` and `ravensight_is_identified()` for games with their own login. Only a salted hash of the id (`accountHash`, HMAC-SHA256 in GML over the UTF-8 bytes, keyed with the game's salt from the session answer) is sent, with the session token, once per session; the raw id is never sent or saved and is held in memory only until the salt is known. The hash is saved as `ravensight_identity` beside the device id, through the same temporary file and rename as the queue. A string is used exactly as given and a whole number as its decimal digits; anything else, an empty string, more than 256 bytes of UTF-8 or any `@` is refused (`false` and one warning). A different account first resets the identity, which also switches to a fresh device id; `ravensight_reset_device_id()` alone keeps it. A failed or refused request is tried again at the next session, never in a loop; a 404 or a session answer without a salt stops it for the launch, and two `no_session` answers in a row stop it until `ravensight_reset_identity()`. Without a key, with `enabled: false`, before an opt-in yes or in a playtest run nothing is saved or sent, and opting out deletes the saved hash.
+- `ravensight_set_campaign_link(link_id)` passes a Ravensight campaign link on from the address the game was opened with. A link id (24 hex characters, sent lowercased) goes as `campaignLink` on the next session the SDK opens for its own player, never in a playtest run, and is cleared only when that session answers with a token; a call before `ravensight_init` goes with the first session. Memory only, with the same consent and key rules as everything else. An HTML5 export reads `rs_link` from the page address once at init through `parameter_count()` and `parameter_string()`.
+- `ravensight_get_refusal_reason()`: why the last `ravensight_identify` or `ravensight_set_campaign_link` call returned `false`.
+
+### Changed
+
+- The README opens with the preview line and points the install at the public repository and its `v0.2.0` tag. CI runs nightly on weekdays and on demand, never on a push or a pull request, and skips a night only when main is unchanged since a green run in the last 7 days. `.githooks/pre-push` runs the tests under Node 24 with a time limit before a push, and `.githooks/test-pre-push.sh` tests its refuse paths.
+
+### Fixed
+
+- A playtest token or run id given as the last command line parameter is read: parameters run from 1 to `parameter_count()`, and the loop stopped one short.
+
+## 0.1.0 - 2026-11-06
 
 First release.
 
