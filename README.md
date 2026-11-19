@@ -6,11 +6,23 @@ errors, ads and attribution, remote config and experiments, sent to
 code, so the same scripts serve every export GameMaker's `http_request`
 reaches.
 
-Version 0.1.0. Beta: the GML is tested under Node through stand-ins for
-the GameMaker built-ins it calls (see "Running the tests"), but it has not
-yet been compiled by GameMaker or run in a shipped game.
+Preview: not yet verified inside GameMaker; tested with the GML run under
+Node 24 through stand-ins for the GameMaker built-ins it calls (see
+"Running the tests").
+
+Version 0.1.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
+each GameMaker API gives and where the SDK degrades.
 
 ## Install
+
+Nothing is published to a package registry or an asset store, and there
+are no release downloads yet. Take the files from the public repository,
+[ravensight-gamemaker](https://github.com/Reality-Software-Entertainment/ravensight-gamemaker),
+at the tag `v0.2.0`:
+
+```sh
+git clone --branch v0.2.0 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
+```
 
 The SDK is five scripts and one object:
 
@@ -23,14 +35,16 @@ The SDK is five scripts and one object:
 | `scripts/RavensightTyped` | Typed events, ads, attribution and error events |
 | `objects/obj_ravensight` | Persistent, invisible: Step, Async HTTP and Game End events |
 
-Add them to your project one of two ways:
+Copy them into your project by hand:
 
-1. **A local package.** Import `ravensight-gamemaker.yymps` (Tools >
-   Import Local Package) from a release, when one is published.
-2. **By hand.** Create the five scripts with the same names and paste each
-   `.gml` file in. Create an object named `obj_ravensight`, tick
-   Persistent, untick Visible, and give it four events whose code is in
+1. Create five scripts with the same names and paste each `.gml` file in.
+2. Create an object named `obj_ravensight`, tick Persistent, untick
+   Visible, and give it four events whose code is in
    `objects/obj_ravensight/`: Create, Step, Async > HTTP, Other > Game End.
+
+The `.yy` files beside them follow GameMaker's resource format but have
+not been opened by the GameMaker IDE yet, and there is no local package
+(`.yymps`) yet, so create the resources by hand as above.
 
 The SDK is written for GameMaker 2023.1 or later (it uses structs, method
 variables, `try`/`catch`, `exception_unhandled_handler` and
@@ -73,7 +87,7 @@ nothing else.
 | `flushInterval` | `2` | Seconds an event waits to be batched. |
 | `sessionTimeout` | `1800` | Seconds in the background (iOS, Android) before a return is a new session. |
 | `captureErrors` | `true` | Automatic capture of unhandled exceptions (see "Errors"). |
-| `distribution` | none | A short label sent on the session, such as `"steam"` or `"itch"`. |
+| `distribution` | none | A short label sent on the session, such as `"demo"` or `"web"`. |
 | `debug` | `false` | Print informational lines too. |
 | `optional` | `false` | Silence the warning an inert start prints. |
 
@@ -243,10 +257,10 @@ ravensight_progression("complete", "forest_1", { score: 1200 });
 
 ```gml
 // a paid impression: revenue in micros as a digit string, never a float
-ravensight_track_ad_revenue("admob", "rewarded", "level_end", "1500", "USD");
+ravensight_track_ad_revenue("my_network", "rewarded", "level_end", "1500", "USD");
 // from a mediation callback's revenue in major units
-ravensight_track_ad_revenue("applovin", "interstitial", "menu", ravensight_micros_from_revenue(0.0015), "USD");
-ravensight_track_ad("admob", "banner", "clicked", {});
+ravensight_track_ad_revenue("my_mediation", "interstitial", "menu", ravensight_micros_from_revenue(0.0015), "USD");
+ravensight_track_ad("my_network", "banner", "clicked", {});
 // where this install came from, sent once per install
 ravensight_set_attribution({ source: "organic" });
 ```
@@ -339,7 +353,7 @@ gives and where the SDK degrades.
 ## Running the tests
 
 ```sh
-node --test test/*.test.mjs
+node --test test/*.test.mjs     # Node 24, the version CI uses
 ```
 
 GameMaker has no headless command line runner, so `test/gml-runtime.mjs`
@@ -350,7 +364,10 @@ size and scrub vectors, the core state machine and the glue.
 `test/gml-lint.test.mjs` fails on any JavaScript-only syntax or any call to
 a function that is neither the SDK's nor a GameMaker built-in. This proves
 the logic, not the engine: a difference between a stand-in and the real
-runner is not caught here. CI runs it (`.github/workflows/test.yml`).
+runner is not caught here. CI (`.github/workflows/test.yml`) runs the same
+tests under Node 24.
+
+Install the local checks once per clone: `git config core.hooksPath .githooks`. The pre-push hook then runs this repository's tests before every push, with a time limit, and refuses the push if they fail. CI runs nightly and on demand, not on pushes or pull requests, so this hook is where a change is checked first.
 
 ## License
 
