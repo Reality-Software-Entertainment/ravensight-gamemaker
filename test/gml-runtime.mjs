@@ -217,8 +217,11 @@ export function createWorld(options = {}) {
     os_is_paused: () => Boolean(world.paused),
     os_get_info: () => dsMap(Object.entries(options.osInfo || {})),
     environment_get_variable: k => (options.env || {})[k] || '',
-    parameter_count: () => (options.params || []).length,
-    parameter_string: i => (options.params || [])[i],
+    // The manual: index 0 is the executable (on HTML5, the page address
+    // without its query), parameters run from 1 to parameter_count(), and
+    // on HTML5 each one is a "name=value" of the page's query string.
+    parameter_count: () => Math.max(0, (options.params || []).length - 1),
+    parameter_string: i => (options.params || [])[i] ?? '',
     GM_version: '1.0.0.0',
     instance_exists: () => true,
     instance_create_depth: () => 0,

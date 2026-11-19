@@ -172,6 +172,11 @@ test('playtest from the command line: pt- id and the bare token', () => {
   const s = answer(w, '/session', 201, { token: 'tok', expiresIn: 3600 });
   assert.equal(s.headers['X-Ravensight-Playtest'], 'ptk');
   assert.equal(text(w, 'ravensight_device_id'), undefined);
+  // Parameters run from 1 to parameter_count(): the last one is read too.
+  const last = createWorld({ params: ['game.exe', '--ravensight-playtest-run-id=r7', '--ravensight-playtest-token=ptk7'] });
+  last.gml.ravensight_init({ ingestKey: KEY });
+  assert.equal(last.gml.ravensight_is_playtest(), true, 'a token given last is read');
+  assert.equal(last.gml.ravensight_get_device_id(), 'pt-r7');
 });
 
 test('public helpers: typed events, ads, attribution, feedback and config fallbacks', () => {
