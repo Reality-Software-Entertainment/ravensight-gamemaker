@@ -477,10 +477,12 @@ function __rs_glue_device_fields() {
 
 /// The playtest context from the environment or the command line
 /// (--ravensight-playtest-token=..., --ravensight-playtest-run-id=...).
+/// Parameter 0 is the executable; the parameters run from 1 to
+/// parameter_count().
 function __rs_glue_playtest() {
 	var _token = environment_get_variable("RAVENSIGHT_PLAYTEST_TOKEN");
 	var _runId = environment_get_variable("RAVENSIGHT_PLAYTEST_RUN_ID");
-	for (var _i = 0; _i < parameter_count(); _i++) {
+	for (var _i = 1; _i <= parameter_count(); _i++) {
 		var _p = parameter_string(_i);
 		if (string_pos("--ravensight-playtest-token=", _p) == 1) _token = string_copy(_p, 29, string_length(_p) - 28);
 		if (string_pos("--ravensight-playtest-run-id=", _p) == 1) _runId = string_copy(_p, 30, string_length(_p) - 29);
