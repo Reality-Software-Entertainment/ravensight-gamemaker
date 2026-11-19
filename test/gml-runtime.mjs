@@ -41,7 +41,7 @@ export function createWorld(options = {}) {
   let nextMap = 1;
   const buffers = new Map();
   const maps = new Map();
-  const world = { files, requests, logs, clock: { timer: 0, unixMs: 1800000000000 } };
+  const world = { files, requests, logs, clock: { timer: 0, unixMs: 1800000000000 }, epsilon: 0.00001 };
 
   const buffer = id => {
     const b = buffers.get(id);
@@ -124,6 +124,16 @@ export function createWorld(options = {}) {
     variable_global_exists: k => Object.prototype.hasOwnProperty.call(gml.global, k),
     // maths
     floor: Math.floor, ceil: Math.ceil, abs: Math.abs, min: Math.min, max: Math.max, round: Math.round,
+    is_nan: v => typeof v === 'number' && Number.isNaN(v),
+    is_infinity: v => v === Infinity || v === -Infinity,
+    // GameMaker compares reals within this epsilon (0.00001 by default; 0
+    // turns it off). JavaScript's == has none, so the tests cannot catch a
+    // comparison that depends on it; they only check it is put back.
+    math_get_epsilon: () => world.epsilon,
+    math_set_epsilon: e => {
+      if (!(typeof e === 'number' && e >= 0 && e < 1)) throw new Error(`math_set_epsilon: ${e} is outside 0 to 0.999999999`);
+      world.epsilon = e;
+    },
     random: n => (options.random ? options.random() : 0.5) * n,
     irandom: n => Math.floor(Math.random() * (n + 1)),
     randomise: () => {},
@@ -212,7 +222,8 @@ export function createWorld(options = {}) {
     timezone_utc: 1,
     date_current_datetime: () => world.clock.unixMs / 86400000 + 25569,
     os_type: options.osType ?? 1, os_windows: 0, os_macosx: 1, os_linux: 6, os_ios: 4, os_tvos: 20, os_android: 5,
-    os_browser: -1, browser_not_a_browser: -1,
+    // An HTML5 export: pass `browser` (any browser_* constant, not -1).
+    os_browser: options.browser ?? -1, browser_not_a_browser: -1,
     os_version: 0x000F0001,
     os_is_paused: () => Boolean(world.paused),
     os_get_info: () => dsMap(Object.entries(options.osInfo || {})),

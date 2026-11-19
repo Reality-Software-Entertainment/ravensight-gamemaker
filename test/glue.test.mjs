@@ -51,7 +51,7 @@ test('init: settings with the key header, a session naming the SDK and the devic
   assert.equal(settings.url, 'https://api.test/api/v1/settings');
   assert.equal(settings.headers['X-API-Key'], KEY);
   const first = answer(w, '/session', 429, { error: 'rate_limited' }, { 'Retry-After': '5' });
-  assert.equal(JSON.parse(first.body).sdk, 'gamemaker/0.1.0');
+  assert.equal(JSON.parse(first.body).sdk, 'gamemaker/0.2.0');
   assert.equal(JSON.parse(first.body).platform, 'Windows');
   assert.equal(JSON.parse(first.body).device.gpu, 'Test GPU 3000');
   assert.equal(JSON.parse(first.body).device.osVersion, '15.1');
@@ -184,8 +184,8 @@ test('public helpers: typed events, ads, attribution, feedback and config fallba
   answer(w, '/track/batch', 202, {});
   w.gml.ravensight_purchase(499, 'usd', 'gems', 'pack_small');
   w.gml.ravensight_progression('complete', 'forest_1', { score: 1200 });
-  assert.equal(w.gml.ravensight_track_ad_revenue('admob', 'rewarded', 'level_end', '1500', 'USD'), '');
-  assert.notEqual(w.gml.ravensight_track_ad('admob', 'banner', 'clicked', { revenueMicros: '1', currency: 'USD' }), '');
+  assert.equal(w.gml.ravensight_track_ad_revenue('network_a', 'rewarded', 'level_end', '1500', 'USD'), '');
+  assert.notEqual(w.gml.ravensight_track_ad('network_a', 'banner', 'clicked', { revenueMicros: '1', currency: 'USD' }), '');
   assert.equal(w.gml.ravensight_set_attribution({ source: 'organic' }), '');
   assert.equal(w.gml.ravensight_submit_feedback('hi', 'nope', 3), 'invalid_category');
   assert.equal(w.gml.ravensight_get_config('speed', 3), 3);

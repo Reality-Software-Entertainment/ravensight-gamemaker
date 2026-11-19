@@ -89,7 +89,7 @@ test('start: settings first, game_started queued at once with the start time, th
   assert.equal(settings.headers['X-API-Key'], KEY);
   const session = h.answer('/api/v1/session', 201, { token: 'tok', expiresIn: 3600, origin: ORIGIN_A });
   const body = JSON.parse(session.body);
-  assert.equal(body.sdk, 'gamemaker/0.1.0');
+  assert.equal(body.sdk, 'gamemaker/0.2.0');
   deepEq(body.device, { model: 'Pixel 7', osVersion: '14' });
   assert.match(body.deviceId, /^[0-9a-f]{32}-macos$/);
   assert.equal(h.files.ravensight_device_id, body.deviceId);
@@ -485,16 +485,16 @@ test('feedback: six categories, ratings 1 to 5 or 0 for none, no request for a l
 
 test('ads: the seven keys, micros from decimals half up, revenue needs a currency', () => {
   const { g } = harness();
-  const t = g.__rs_typed_ad('admob', 'rewarded', 'shown', { placement: 'level_end', revenueMicros: '1500', currency: 'usd' });
-  deepEq(t.props, { rs_kind: 'ad', rs_ad_network: 'admob', rs_ad_format: 'rewarded', rs_ad_result: 'shown', rs_ad_placement: 'level_end', rs_revenue_micros: '1500', rs_currency: 'USD' });
+  const t = g.__rs_typed_ad('network_a', 'rewarded', 'shown', { placement: 'level_end', revenueMicros: '1500', currency: 'usd' });
+  deepEq(t.props, { rs_kind: 'ad', rs_ad_network: 'network_a', rs_ad_format: 'rewarded', rs_ad_result: 'shown', rs_ad_placement: 'level_end', rs_revenue_micros: '1500', rs_currency: 'USD' });
   assert.equal(g.__rs_micros_from_revenue(0.0015), '1500');
   assert.equal(g.__rs_micros_from_decimal_string('1.23456789'), '1234568');
   assert.equal(g.__rs_micros_from_decimal_string('0.0000005'), '1');
   assert.equal(g.__rs_micros_from_decimal_string('9.9999995'), '10000000');
   assert.equal(g.__rs_micros_from_decimal_string('abc'), undefined);
-  assert.equal(typeof g.__rs_typed_ad('admob', 'rewarded', 'shown', { revenueMicros: '1500' }), 'string');
-  assert.equal(typeof g.__rs_typed_ad('admob', 'banner', 'clicked', { revenueMicros: '1', currency: 'USD' }), 'string');
-  assert.equal(typeof g.__rs_typed_ad('admob', 'banner', 'shown', { revenueMicros: '1.5', currency: 'USD' }), 'string');
+  assert.equal(typeof g.__rs_typed_ad('network_a', 'rewarded', 'shown', { revenueMicros: '1500' }), 'string');
+  assert.equal(typeof g.__rs_typed_ad('network_a', 'banner', 'clicked', { revenueMicros: '1', currency: 'USD' }), 'string');
+  assert.equal(typeof g.__rs_typed_ad('network_a', 'banner', 'shown', { revenueMicros: '1.5', currency: 'USD' }), 'string');
 });
 
 test('attribution is sent once per install, across restarts', () => {
