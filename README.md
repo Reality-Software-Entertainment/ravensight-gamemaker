@@ -367,7 +367,7 @@ the logic, not the engine: a difference between a stand-in and the real
 runner is not caught here. CI (`.github/workflows/test.yml`) runs the same
 tests under Node 24.
 
-Install the local checks once per clone: `git config core.hooksPath .githooks`. The pre-push hook then runs this repository's tests before every push, with a time limit, and refuses the push if they fail. CI runs nightly and on demand, not on pushes or pull requests, so this hook is where a change is checked first.
+Install the local checks once per clone: `git config core.hooksPath .githooks`. The pre-push hook then runs this repository's tests before every push, with a time limit, and refuses the push if they fail. CI runs nightly and on demand, not on pushes or pull requests, so this hook is where a change is checked first. `sh .githooks/test-pre-push.sh` tests the hook's refuse paths.
 
 ## License
 
