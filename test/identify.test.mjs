@@ -356,6 +356,9 @@ test('a later session answer with a salt does not turn identify back on in the s
   d.salt = SALT;
   w.gml.ravensight_identify('u1');
   d.nextSession();
+  assert.equal(w.gml.ravensight_identify('u1'), true, 'still a valid call');
+  d.serve();
+  d.nextSession();
   assert.equal(d.count(), 0);
   assert.equal(d.stored(), null);
   const next = d.launch();

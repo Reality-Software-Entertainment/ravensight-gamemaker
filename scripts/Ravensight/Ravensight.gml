@@ -43,7 +43,8 @@ function ravensight_init(_options) {
 		lastStepMs: undefined,
 		pausedAt: undefined,
 		previousHandler: undefined,
-		installed: false
+		installed: false,
+		inertAccountId: undefined
 	};
 	global.__ravensight = _g;
 	if (_options[$ "enabled"] == false) {
@@ -72,6 +73,14 @@ function ravensight_init(_options) {
 	_deps.sessionTimeout = _options[$ "sessionTimeout"];
 	_deps.captureErrors = _options[$ "captureErrors"];
 	_g.core = __rs_core_new(_deps);
+	// A campaign link goes with the first session: in an HTML5 export the
+	// page address's rs_link, and a link the game set before init over it.
+	var _link = __rs_glue_page_campaign_link();
+	if (_link != "") _g.core.campaignLink = _link;
+	if (variable_global_exists("__ravensight_campaign_link") && global.__ravensight_campaign_link != "") {
+		_g.core.campaignLink = global.__ravensight_campaign_link;
+		global.__ravensight_campaign_link = "";
+	}
 	if (!instance_exists(obj_ravensight)) instance_create_depth(0, 0, 0, obj_ravensight);
 	__rs_core_start(_g.core);
 	__rs_glue_sync_capture();
@@ -159,12 +168,19 @@ function ravensight_submit_feedback(_message, _category, _rating) {
 }
 function ravensight_feedback_categories() { return ["bug", "suggestion", "complaint", "praise", "playtest", "other"]; }
 
-/// The player's choice, saved at once. Works before ravensight_init.
+/// The player's choice, saved at once. Works before ravensight_init. An
+/// opt-out also deletes the identity ravensight_identify saved.
 function ravensight_set_tracking_enabled(_enabled) {
 	var _c = __rs_glue_core();
 	if (!is_undefined(_c)) { __rs_core_set_tracking_enabled(_c, _enabled); return; }
-	var _consent = (variable_global_exists("__ravensight") && is_struct(global.__ravensight)) ? global.__ravensight.consent : "opt_out";
-	__rs_save_choice(__rs_glue_deps(), _consent, _enabled);
+	var _started = variable_global_exists("__ravensight") && is_struct(global.__ravensight);
+	var _consent = _started ? global.__ravensight.consent : "opt_out";
+	var _deps = __rs_glue_deps();
+	__rs_save_choice(_deps, _consent, _enabled);
+	if (!_enabled) {
+		if (_started) global.__ravensight.inertAccountId = undefined;
+		_deps.remove(__RS_FILE_IDENTITY);
+	}
 }
 function ravensight_is_tracking_enabled() {
 	var _c = __rs_glue_core();
@@ -184,6 +200,102 @@ function ravensight_is_playtest() { var _c = __rs_glue_core(); return !is_undefi
 function ravensight_get_status_reason() { var _c = __rs_glue_core(); return is_undefined(_c) ? "disabled" : _c.statusReason; }
 function ravensight_get_delivery_stats() { var _c = __rs_glue_core(); return is_undefined(_c) ? {} : __rs_core_delivery_stats(_c); }
 function ravensight_api_base() { var _c = __rs_glue_core(); return (is_undefined(_c) ? RAVENSIGHT_DEFAULT_API_URL : _c.apiUrl) + "/api/v1"; }
+
+// ---------------------------------------- identify players who sign in
+
+/// Links this device to your game's own account once the player signs in,
+/// so one person on two devices, or before and after sign-in, counts as one
+/// player. Pass a random, high-entropy id (a random UUID, or a random
+/// analytics id made once per account and stored with it), never a
+/// sequential database key, an email, a name or a platform handle: the
+/// game's salt reaches every copy of the game, so a guessable id could be
+/// matched. A string, or a whole number used as its decimal digits.
+///
+/// Only a salted hash of the id (accountHash, HMAC-SHA256 keyed with the
+/// game's salt from the session answer) is sent, with the session token,
+/// once per session, and saved as ravensight_identity beside the device id.
+/// The hash is still a pseudonymous identifier for the player: declare it in
+/// your game's privacy notice. The id itself is held in memory only until
+/// the salt is known. A different account first does
+/// ravensight_reset_identity(). It never enters the event queue or delays an
+/// event. Without a key, before an opt_in yes, or in a playtest run it is
+/// held in memory only.
+///
+/// Returns true, or false with one warning; ravensight_get_refusal_reason()
+/// then says why: not_text, empty, too_long (over 256 bytes of UTF-8),
+/// looks_like_email (any "@") or not_started (before ravensight_init). A
+/// refusal changes nothing.
+function ravensight_identify(_accountId) {
+	var _reason = __rs_identify_refusal(_accountId);
+	if (_reason == "" && !(variable_global_exists("__ravensight") && is_struct(global.__ravensight))) _reason = "not_started";
+	if (_reason != "") return __rs_glue_refuse("ravensight_identify", _reason, "pass a non-empty internal id of at most 256 bytes with no @, after ravensight_init");
+	global.__ravensight_refusal = undefined;
+	var _id = __rs_identify_text(_accountId);
+	var _c = __rs_glue_core();
+	if (is_undefined(_c)) {
+		// No key, or enabled: false: held in memory, never sent.
+		global.__ravensight.inertAccountId = _id;
+		return true;
+	}
+	__rs_core_identify(_c, _id);
+	return true;
+}
+
+/// For sign-out: forgets the account and switches to a fresh device id as
+/// ravensight_reset_device_id() does, so the next player is not linked to
+/// the last one. Sends nothing; does nothing when no account is set.
+function ravensight_reset_identity() {
+	if (variable_global_exists("__ravensight") && is_struct(global.__ravensight)) global.__ravensight.inertAccountId = undefined;
+	var _c = __rs_glue_core();
+	if (!is_undefined(_c)) __rs_core_reset_identity(_c);
+}
+
+/// True while an account is set by ravensight_identify. The id is never
+/// readable back.
+function ravensight_is_identified() {
+	var _c = __rs_glue_core();
+	if (!is_undefined(_c)) return __rs_core_is_identified(_c);
+	return variable_global_exists("__ravensight") && is_struct(global.__ravensight) && !is_undefined(global.__ravensight.inertAccountId);
+}
+
+// ---------------------------------------------------------- campaign links
+
+/// Sends a Ravensight campaign link with the next session the SDK opens, so
+/// the player is counted on the Campaign links page. In an HTML5 export the
+/// SDK reads rs_link from the page address itself, once, at init. Elsewhere
+/// pass the rs_link value of the address your game was opened with (a deep
+/// link, a custom URL scheme, a command line argument). Best called before
+/// ravensight_init; a later call goes with the next session.
+///
+/// Returns true when `_linkId` is a link id (24 hex characters, in any
+/// case), which then replaces any link waiting. Otherwise false with one
+/// warning, and ravensight_get_refusal_reason() is invalid_link. Memory
+/// only; sent once, never in a playtest run, and only when a session may
+/// open (a key, enabled, and the player's consent).
+function ravensight_set_campaign_link(_linkId) {
+	var _id = __rs_campaign_link_id(_linkId);
+	if (_id == "") return __rs_glue_refuse("ravensight_set_campaign_link", "invalid_link", "pass the 24 hex characters of rs_link");
+	global.__ravensight_refusal = undefined;
+	var _c = __rs_glue_core();
+	if (!is_undefined(_c)) { _c.campaignLink = _id; return true; }
+	// Before init it is handed to the core at init. With no key or
+	// enabled: false it stays here, in memory, and is never sent.
+	global.__ravensight_campaign_link = _id;
+	return true;
+}
+
+/// Why the last ravensight_identify or ravensight_set_campaign_link call
+/// returned false, or undefined when it returned true.
+function ravensight_get_refusal_reason() {
+	return variable_global_exists("__ravensight_refusal") ? global.__ravensight_refusal : undefined;
+}
+
+/// Records a refusal, prints one warning (never the value) and returns false.
+function __rs_glue_refuse(_function, _reason, _hint) {
+	global.__ravensight_refusal = _reason;
+	show_debug_message("Ravensight: " + _function + " refused (" + _reason + "): " + _hint);
+	return false;
+}
 
 /// Subscribe to an SDK event with a function of one argument: session_ready,
 /// session_failed, status_changed, tracking_disabled, events_flushed,
@@ -494,6 +606,20 @@ function __rs_glue_playtest() {
 		job_id: environment_get_variable("RAVENSIGHT_PLAYTEST_JOB_ID"),
 		persona: environment_get_variable("RAVENSIGHT_PLAYTEST_PERSONA")
 	};
+}
+
+/// The campaign link id of the page address in an HTML5 export (its first
+/// rs_link, lowercased), or "". The manual says parameter_count and
+/// parameter_string work on the HTML5 platform, retrieving the URL
+/// parameters: parameter 0 is the page, and each one after it a "name=value"
+/// of the query string. Native exports never read it: the game passes it.
+function __rs_glue_page_campaign_link() {
+	if (os_browser == browser_not_a_browser) return "";
+	for (var _i = 1; _i <= parameter_count(); _i++) {
+		var _p = parameter_string(_i);
+		if (is_string(_p) && string_pos("rs_link=", _p) == 1) return __rs_campaign_link_id(string_copy(_p, 9, string_length(_p) - 8));
+	}
+	return "";
 }
 
 /// gzip bytes of a text through buffer_compress (zlib), rewrapped.

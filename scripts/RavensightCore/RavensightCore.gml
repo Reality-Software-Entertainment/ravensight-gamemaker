@@ -11,7 +11,8 @@
 // the Async HTTP event hands the answer back through __rs_core_on_http.
 //
 // The design follows the Ravensight Lua SDKs behaviour for behaviour:
-//   * a random per-install device id, 32 hex characters, a dash and the OS
+//   * a random per-install device id, 32 hex characters, a dash and the OS;
+//     only identify links it to the game's own account, as a salted hash
 //   * GET /api/v1/settings once at start; the kill switch wins when off
 //   * game_started queued at the real start time, once; game_exited once
 //   * POST /api/v1/session, then POST /api/v1/track/batch, 50 at most
@@ -20,7 +21,7 @@
 //
 // Part of ravensight-gamemaker. MIT licensed.
 
-#macro RAVENSIGHT_VERSION "0.1.0"
+#macro RAVENSIGHT_VERSION "0.2.0"
 #macro RAVENSIGHT_SDK_NAME "gamemaker"
 #macro RAVENSIGHT_DEFAULT_API_URL "https://api.ravensight.io"
 #macro __RS_MAX_BATCH 50
@@ -43,6 +44,12 @@
 #macro __RS_FILE_MARKER "ravensight_background.json"
 #macro __RS_FILE_PENDING_ERRORS "ravensight_pending_errors.json"
 #macro __RS_FILE_CONFIG "ravensight_config.json"
+// identify: {"salt", "accountHash"} as JSON, beside the device id. Never the
+// account id.
+#macro __RS_FILE_IDENTITY "ravensight_identity"
+#macro __RS_IDENTIFY_MAX_BYTES 256
+// A campaign link id: this many hex characters, sent lowercased.
+#macro __RS_CAMPAIGN_LINK_LENGTH 24
 
 /// The queue file of an ingest key, named by the FNV-1a hash of the key.
 function __rs_queue_file(_key) {
@@ -171,7 +178,27 @@ function __rs_core_new(_deps) {
 		playtestToken: "",
 		playtestRunId: "",
 		playtestTags: undefined,
-		playtestBlocked: false
+		playtestBlocked: false,
+		// identify: {salt, accountHash} once hashed, or undefined; a valid
+		// account id waiting for the salt or the player's yes (memory only);
+		// the salt from the session answer, with identifySaltState "unknown",
+		// "known" or "missing" (an older server: unavailable this launch). The
+		// generation moves when the identity is replaced or forgotten, so a
+		// late answer changes nothing. identifyUnavailable (a 404 or
+		// invalid_account_hash) lasts the launch; identifyNoSessionStopped (a
+		// second no_session in a row) lasts until a reset.
+		identity: undefined,
+		heldAccountId: undefined,
+		identifySalt: "",
+		identifySaltState: "unknown",
+		identifyGeneration: 0,
+		identifySentOn: "",
+		identifyUnavailable: false,
+		identifyNoSessionRetried: false,
+		identifyNoSessionStopped: false,
+		// The campaign link waiting for the next session opened for the
+		// player (24 lowercase hex characters), or "". Memory only.
+		campaignLink: ""
 	};
 	_c.errorLimiter = __rs_error_limiter_new(_deps.now());
 	var _pt = _deps[$ "playtest"];
@@ -270,6 +297,7 @@ function __rs_core_load_identity(_c) {
 		_c.deviceId = _c.deps.randomHex(16) + "-" + _c.osName;
 		_c.deps.write(__RS_FILE_DEVICE_ID, _c.deviceId);
 	}
+	if (is_undefined(_c.identity) && is_undefined(_c.heldAccountId)) _c.identity = __rs_core_read_saved_identity(_c);
 	__rs_core_load_queue(_c);
 	__rs_core_load_pending_errors(_c);
 }
@@ -346,6 +374,7 @@ function __rs_core_on_http(_c, _id, _status, _body, _headers) {
 			else __rs_core_emit(_c, "feedback_failed", __rs_error_of(_body, _status == 0 ? "network_error" : "http_" + string(_status)));
 			break;
 		case "config": __rs_core_on_config(_c, _status, _body, _entry.ctx); break;
+		case "identify": __rs_core_on_identify(_c, _status, _body, _entry.ctx); break;
 	}
 	return true;
 }
@@ -431,11 +460,21 @@ function __rs_core_start_session(_c) {
 	var _body = { deviceId: _c.deviceId, gameVersion: _c.gameVersion, platform: _platform, sdk: RAVENSIGHT_SDK_NAME + "/" + RAVENSIGHT_VERSION };
 	if (!is_undefined(_c.distribution)) _body.distribution = _c.distribution;
 	if (array_length(variable_struct_get_names(_c.device)) > 0) _body.device = _c.device;
-	__rs_core_send(_c, { method: "POST", url: _c.apiUrl + "/api/v1/session", headers: _headers, body: __rs_json_encode(_body) }, "session", _c.sessionGeneration);
+	// The player's own session only, never a playtest run.
+	var _link = _c.playtestToken == "" ? _c.campaignLink : "";
+	if (_link != "") _body.campaignLink = _link;
+	__rs_core_send(_c, { method: "POST", url: _c.apiUrl + "/api/v1/session", headers: _headers, body: __rs_json_encode(_body) }, "session", { generation: _c.sessionGeneration, link: _link });
 }
 
-function __rs_core_on_session(_c, _status, _body, _headers, _generation) {
-	if (_generation != _c.sessionGeneration) return;
+function __rs_core_on_session(_c, _status, _body, _headers, _ctx) {
+	// The campaign link this request carried opened a session, so it is never
+	// sent again, even when the answer is otherwise ignored below. A link set
+	// while the request was in flight waits for the next session.
+	if (_status == 201 && _ctx.link != "" && _ctx.link == _c.campaignLink) {
+		var _opened = __rs_json_decode(_body);
+		if (is_struct(_opened) && is_string(_opened[$ "token"])) _c.campaignLink = "";
+	}
+	if (_ctx.generation != _c.sessionGeneration) return;
 	_c.sessionPending = false;
 	var _code = __rs_error_of(_body, "");
 	if (_status == 201) {
@@ -445,11 +484,13 @@ function __rs_core_on_session(_c, _status, _body, _headers, _generation) {
 			_c.sessionExpiresAt = _c.deps.timeSec() + (is_numeric(_parsed[$ "expiresIn"]) ? _parsed.expiresIn : 86400);
 			__rs_core_adopt_session_extras(_c, _parsed);
 			__rs_core_adopt_error_capture(_c, _parsed[$ "errorCapture"]);
+			__rs_core_read_identify_salt(_c, _parsed);
 			_c.backoff = __RS_RETRY_SECONDS;
 			__rs_core_set_reason(_c, undefined);
 			__rs_core_log(_c, "info", "session ready");
 			__rs_core_emit(_c, "session_ready", undefined);
 			__rs_core_flush_pending(_c);
+			__rs_core_send_identify(_c);
 			__rs_core_fetch_config(_c);
 		} else {
 			__rs_core_log(_c, "error", "malformed session response");
@@ -861,6 +902,8 @@ function __rs_core_set_tracking_enabled(_c, _enabled) {
 		__rs_core_log(_c, "info", "setTrackingEnabled is ignored in a playtest run");
 		return;
 	}
+	// Opting out, or withdrawing consent, forgets the signed-in account.
+	if (!_enabled) __rs_core_forget_identity(_c);
 	if (_enabled && !_c.playerOptedOut) return;
 	_c.playerOptedOut = !_enabled;
 	if (_c.playerOptedOut) {
@@ -877,6 +920,7 @@ function __rs_core_set_tracking_enabled(_c, _enabled) {
 	} else {
 		__rs_save_choice(_c.deps, _c.consent, true);
 		__rs_core_load_identity(_c);
+		__rs_core_hash_held_account(_c);
 		if (_c.keyRefused) return;
 		_c.trackingEnabled = _c.serverTrackingEnabled;
 		__rs_core_set_reason(_c, undefined);
@@ -961,6 +1005,234 @@ function __rs_core_on_server_disabled(_c) {
 	__rs_core_set_reason(_c, "tracking_disabled");
 	__rs_core_emit(_c, "tracking_disabled", "server");
 	if (_c.quitting) __rs_core_finish_quit(_c);
+}
+
+// ---------------------------------------------------------- campaign links
+
+/// True when `_s` is a string of exactly `_length` hex characters (only
+/// lowercase ones when `_lowerOnly`).
+function __rs_is_hex(_s, _length, _lowerOnly) {
+	if (!is_string(_s) || string_length(_s) != _length || string_byte_length(_s) != _length) return false;
+	for (var _i = 1; _i <= _length; _i++) {
+		var _o = ord(string_char_at(_s, _i));
+		var _ok = (_o >= 48 && _o <= 57) || (_o >= 97 && _o <= 102) || (!_lowerOnly && _o >= 65 && _o <= 70);
+		if (!_ok) return false;
+	}
+	return true;
+}
+
+/// `_value` lowercased when it is a campaign link id (24 hex characters, in
+/// any case), otherwise "". Never trimmed: surrounding spaces refuse it.
+function __rs_campaign_link_id(_value) {
+	if (!__rs_is_hex(_value, __RS_CAMPAIGN_LINK_LENGTH, false)) return "";
+	return string_lower(_value);
+}
+
+// ---------------------------------------------------------------- identify
+
+/// The decimal digits of a whole number whose size is at most 2^53 - 1,
+/// worked digit by digit: string() gives decimals or an exponent instead.
+function __rs_whole_text(_n) {
+	var _sign = _n < 0 ? "-" : "";
+	_n = abs(_n);
+	var _out = "";
+	while (_n >= 10) {
+		var _digit = _n % 10;
+		_out = chr(48 + _digit) + _out;
+		_n = (_n - _digit) / 10;
+	}
+	return _sign + chr(48 + _n) + _out;
+}
+
+/// The account id as text exactly as given (never trimmed or normalised): a
+/// string, or a whole number as its decimal digits. undefined for anything
+/// else: a fraction, a number too large to be exact, a bool, undefined, an
+/// array, a struct or a method.
+function __rs_identify_text(_value) {
+	if (is_string(_value)) return _value;
+	if (is_bool(_value) || !is_numeric(_value)) return undefined;
+	var _n = (is_int64(_value) || is_int32(_value)) ? real(_value) : _value;
+	if (is_nan(_n) || is_infinity(_n)) return undefined;
+	// GameMaker compares reals within an epsilon (0.00001 by default), which
+	// would take 12.000001 for 12; 0 makes these comparisons exact.
+	var _epsilon = math_get_epsilon();
+	math_set_epsilon(0);
+	var _whole = _n == floor(_n) && abs(_n) <= 9007199254740991;
+	math_set_epsilon(_epsilon);
+	if (!_whole) return undefined;
+	return __rs_whole_text(_n);
+}
+
+/// "" when identify may use `_value`, otherwise the reason it is refused:
+/// not_text, empty, too_long (over 256 bytes of UTF-8) or looks_like_email
+/// (any "@").
+function __rs_identify_refusal(_value) {
+	var _text = __rs_identify_text(_value);
+	if (is_undefined(_text)) return "not_text";
+	if (_text == "") return "empty";
+	if (string_byte_length(_text) > __RS_IDENTIFY_MAX_BYTES) return "too_long";
+	if (string_pos("@", _text) > 0) return "looks_like_email";
+	return "";
+}
+
+/// Whether identify may hash and save now: a key, the player's choice, not
+/// a playtest run.
+function __rs_core_identity_allowed(_c) {
+	return _c.started && _c.ingestKey != "" && !_c.playerOptedOut && _c.playtestToken == "" && _c.identityLoaded;
+}
+
+/// Links this device to the game's own account. `_id` is text that passed
+/// __rs_identify_refusal. Without the salt, or before saving is allowed, it
+/// is held in memory only and hashed when both are there.
+function __rs_core_identify(_c, _id) {
+	// A different account than the one stored or held: a sign-out first.
+	if (!__rs_core_is_same_account(_c, _id)) __rs_core_reset_identity(_c);
+	if (_c.identifySaltState == "missing") {
+		__rs_core_log(_c, "info", "identify is not offered by this server; nothing is sent this launch");
+		return;
+	}
+	if (_c.identifySaltState == "unknown" || !__rs_core_identity_allowed(_c)) {
+		_c.heldAccountId = _id;
+		return;
+	}
+	if (is_undefined(_c.identity)) {
+		_c.identity = { salt: _c.identifySalt, accountHash: __rs_hmac_sha256_hex(_c.identifySalt, _id) };
+		__rs_core_write_identity(_c);
+	}
+	_c.heldAccountId = undefined;
+	if (__rs_core_session_valid(_c)) __rs_core_send_identify(_c);
+	else if (!_c.settingsPending) __rs_core_start_session(_c);
+}
+
+/// For sign-out: forgets the stored or held account and switches to a fresh
+/// device id as __rs_core_reset_device_id does. Sends nothing; does nothing
+/// when no account is stored or held. Clears the no_session stop.
+function __rs_core_reset_identity(_c) {
+	_c.identifyNoSessionRetried = false;
+	_c.identifyNoSessionStopped = false;
+	// An identity saved by an earlier launch counts too, even before the
+	// opt-in yes, when it was never loaded.
+	var _onDisk = _c.playtestToken == "" && !is_undefined(_c.deps.read(__RS_FILE_IDENTITY));
+	if (is_undefined(_c.identity) && is_undefined(_c.heldAccountId) && !_onDisk) return false;
+	__rs_core_forget_identity(_c);
+	__rs_core_reset_device_id(_c);
+	return true;
+}
+
+function __rs_core_is_identified(_c) {
+	return !is_undefined(_c.identity) || !is_undefined(_c.heldAccountId);
+}
+
+/// True when `_id` is the account already stored or held, or when none is.
+function __rs_core_is_same_account(_c, _id) {
+	if (!is_undefined(_c.heldAccountId)) return _c.heldAccountId == _id;
+	if (!is_undefined(_c.identity)) return __rs_hmac_sha256_hex(_c.identity.salt, _id) == _c.identity.accountHash;
+	return true;
+}
+
+function __rs_core_forget_identity(_c) {
+	_c.identifyGeneration += 1;
+	_c.identifySentOn = "";
+	_c.heldAccountId = undefined;
+	_c.identity = undefined;
+	_c.identifyNoSessionRetried = false;
+	// Never the player's saved identity in a playtest run.
+	if (_c.playtestToken == "") _c.deps.remove(__RS_FILE_IDENTITY);
+}
+
+/// The saved identity when it is well formed, else undefined. Never writes.
+function __rs_core_read_saved_identity(_c) {
+	if (_c.playtestToken != "") return undefined;
+	var _doc = __rs_json_decode(_c.deps.read(__RS_FILE_IDENTITY));
+	if (is_struct(_doc) && __rs_is_hex(_doc[$ "salt"], 64, true) && __rs_is_hex(_doc[$ "accountHash"], 64, true)) {
+		return { salt: _doc.salt, accountHash: _doc.accountHash };
+	}
+	return undefined;
+}
+
+/// Saves the identity through the storage's atomic replace.
+function __rs_core_write_identity(_c) {
+	if (is_undefined(_c.identity) || !__rs_core_identity_allowed(_c)) return;
+	_c.deps.replace(__RS_FILE_IDENTITY, __rs_json_encode({ salt: _c.identity.salt, accountHash: _c.identity.accountHash }));
+}
+
+/// Hashes a held account id once the salt is known and saving is allowed.
+function __rs_core_hash_held_account(_c) {
+	if (is_undefined(_c.heldAccountId) || _c.identifySaltState != "known" || !__rs_core_identity_allowed(_c)) return;
+	_c.identity = { salt: _c.identifySalt, accountHash: __rs_hmac_sha256_hex(_c.identifySalt, _c.heldAccountId) };
+	_c.heldAccountId = undefined;
+	__rs_core_write_identity(_c);
+}
+
+/// Reads identify.salt from a session answer. The first answer decides
+/// whether this server offers identify this launch; a salt other than the
+/// saved one (another game's key) deletes the saved identity unsent.
+function __rs_core_read_identify_salt(_c, _answer) {
+	if (_c.identifySaltState == "missing") return;
+	var _identify = _answer[$ "identify"];
+	var _salt = is_struct(_identify) ? _identify[$ "salt"] : undefined;
+	if (!__rs_is_hex(_salt, 64, true)) {
+		if (_c.identifySaltState == "unknown") {
+			_c.identifySaltState = "missing";
+			_c.heldAccountId = undefined;
+			_c.identifyGeneration += 1;
+		}
+		return;
+	}
+	_c.identifySalt = _salt;
+	_c.identifySaltState = "known";
+	if (!is_undefined(_c.identity) && _c.identity.salt != _salt) {
+		var _held = _c.heldAccountId;
+		__rs_core_forget_identity(_c);
+		_c.heldAccountId = _held;
+	}
+	__rs_core_hash_held_account(_c);
+}
+
+/// Sends the identity on the open session, once per session. Never queued.
+function __rs_core_send_identify(_c) {
+	var _identity = _c.identity;
+	if (is_undefined(_identity) || _c.identifySaltState != "known" || _identity.salt != _c.identifySalt) return;
+	if (_c.identifyUnavailable || _c.identifyNoSessionStopped || _c.playtestToken != "") return;
+	if (!_c.trackingEnabled || _c.keyRefused || !__rs_core_session_valid(_c)) return;
+	if (_c.identifySentOn == _c.sessionToken) return;
+	_c.identifySentOn = _c.sessionToken;
+	var _headers = {};
+	_headers[$ "Content-Type"] = "application/json";
+	_headers[$ "X-API-Key"] = _c.ingestKey;
+	_headers[$ "X-Session-Token"] = _c.sessionToken;
+	__rs_core_send(_c, { method: "POST", url: _c.apiUrl + "/api/v1/identify", headers: _headers, body: __rs_json_encode({ accountHash: _identity.accountHash }) }, "identify", _c.identifyGeneration);
+}
+
+/// The answer to POST /api/v1/identify. At most one request per session:
+/// nothing here sends again, the next session does.
+function __rs_core_on_identify(_c, _status, _body, _generation) {
+	var _code = __rs_error_of(_body, "");
+	// The server does not offer identify, or calls the hash malformed (a
+	// bug): whatever identity is current, retrying this launch cannot help.
+	if (_status == 404) {
+		_c.identifyUnavailable = true;
+		__rs_core_log(_c, "info", "identify is not offered by this server; not retried this launch");
+		return;
+	}
+	if (_status == 400 && _code == "invalid_account_hash") {
+		_c.identifyUnavailable = true;
+		__rs_core_log(_c, "warn", "identify was refused as invalid_account_hash; not retried this launch");
+		return;
+	}
+	// A late answer for an identity since replaced or forgotten.
+	if (_generation != _c.identifyGeneration) return;
+	if (_status == 400 && _code == "no_session") {
+		// Again once, when the next session opens; twice in a row stops it
+		// until the identity is reset.
+		if (_c.identifyNoSessionRetried) _c.identifyNoSessionStopped = true;
+		_c.identifyNoSessionRetried = true;
+		return;
+	}
+	// 200, 409, 429 identify_limited, rate_limited or needs_funds, 5xx, a
+	// timeout or offline: the identity is kept, this session is not tried
+	// again, and the next session tries once more.
+	_c.identifyNoSessionRetried = false;
 }
 
 // --------------------------------------------------------------- playtest
