@@ -270,21 +270,39 @@ function __rs_rule_gt_key(_s, _i) {
 
 function __rs_is_local_char(_b) { return __rs_is_alnum(_b) || _b == 46 || _b == 95 || _b == 37 || _b == 43 || _b == 45; }
 function __rs_is_domain_char(_b) { return __rs_is_alnum(_b) || _b == 46 || _b == 45; }
-function __rs_rule_email(_s, _i) {
-	if (!__rs_is_local_char(__rs_at(_s, _i)) || __rs_is_local_char(__rs_at(_s, _i - 1))) return -1;
+/// The end of an email address that starts exactly at _i (no lookbehind),
+/// or -1.
+function __rs_email_end(_s, _i) {
 	var _at = _i;
 	while (__rs_is_local_char(__rs_at(_s, _at))) _at += 1;
-	if (__rs_at(_s, _at) != 64) return -1;
+	if (_at == _i || __rs_at(_s, _at) != 64) return -1;
 	var _d = _at + 1;
 	while (__rs_is_domain_char(__rs_at(_s, _d))) _d += 1;
 	for (var _dot = _d - 1; _dot >= _at + 2; _dot--) {
 		if (_s[_dot] == 46 && __rs_is_alpha(__rs_at(_s, _dot + 1)) && __rs_is_alpha(__rs_at(_s, _dot + 2))) {
 			var _e = _dot + 1;
 			while (_e < _d && __rs_is_alpha(_s[_e])) _e += 1;
-			return { stop: _e, out: __rs_email_bytes() };
+			return _e;
 		}
 	}
 	return -1;
+}
+
+/// An email address becomes [email]. Another may start exactly where one
+/// ends, with no lookbehind for that try (user@mail.com_admin@mail.com is
+/// two addresses), as on the server (contract version 8).
+function __rs_rule_email(_s, _i) {
+	if (!__rs_is_local_char(__rs_at(_s, _i)) || __rs_is_local_char(__rs_at(_s, _i - 1))) return -1;
+	var _e = __rs_email_end(_s, _i);
+	if (_e < 0) return -1;
+	var _out = __rs_email_bytes();
+	var _next = __rs_email_end(_s, _e);
+	while (_next >= 0) {
+		__rs_append(_out, __rs_email_bytes(), 0, 7);
+		_e = _next;
+		_next = __rs_email_end(_s, _e);
+	}
+	return { stop: _e, out: _out };
 }
 
 /// A home folder name may hold spaces, or be empty; it stops at a
