@@ -9,13 +9,13 @@
 //  3. an email address becomes [email]
 //  4. C:\Users\<name>, C:\Documents and Settings\<name>, /Users/<name>
 //     and /home/<name> become ~ (a name may hold spaces, or be empty)
-//  5. IPv4 and full IPv6 become [ip]; so does compressed IPv6 with a digit,
-//     and an IPv4-mapped address (::ffff:1.2.3.4) is one [ip]
+//  5. IPv4 and full IPv6 become [ip]; so does compressed IPv6 with a digit
 //  6. a run of 32 or more of [A-Za-z0-9+/=_-] becomes [token] unless it is
-//     a name in a call or member place, or a path with evidence
+//     a name in a call or member place, or a path with evidence; then an
+//     IPv4-mapped address (::ffff:1.2.3.4) is one [ip]
 //  7. last, every "://" after a word of any kind (a word byte is an ASCII
-//     letter or digit, _ + . - or any byte outside ASCII; the word may be
-//     empty) loses its user:password@, then its query and fragment
+//     letter or digit, _ + . - or any character outside ASCII that is not
+//     white space; the word may be empty) loses its user:password@, then its query and fragment
 // Every other boundary is ASCII, as on the server. Every rule is linear: a
 // rule that starts with a repeated class is only tried where a run starts.
 // The binding cases are test/scrub-vectors.json, copied from the server.
@@ -110,16 +110,40 @@ function __rs_ip_bytes() { return [91, 105, 112, 93]; }
 /// A scheme byte of rule 1: ASCII letters and digits, "+", "." and "-".
 function __rs_is_scheme(_b) { return __rs_is_alnum(_b) || _b == 43 || _b == 46 || _b == 45; }
 
-/// A word byte of the last URL passes (contract version 8): ASCII letters
-/// and digits, "_", "+", ".", "-" and every byte outside ASCII.
-function __rs_is_url_word(_b) { return __rs_is_word(_b) || _b == 43 || _b == 46 || _b == 45 || _b >= 128; }
+/// An ASCII word byte of the last URL passes: letters, digits, "_", "+",
+/// "." and "-".
+function __rs_is_url_word(_b) { return __rs_is_word(_b) || _b == 43 || _b == 46 || _b == 45; }
+
+/// The byte length of the word character of the last URL passes that
+/// starts at _i, or 0 (contract version 8): an ASCII word byte, or any
+/// character outside ASCII that is not white space.
+function __rs_url_word_at(_s, _i) {
+	var _b = __rs_at(_s, _i);
+	if (_b < 0) return 0;
+	if (_b < 128) return __rs_is_url_word(_b) ? 1 : 0;
+	if (_b < 192) return 1;
+	return __rs_is_ws_at(_s, _i) ? 0 : __rs_char_bytes(_s, _i);
+}
+
+/// True when the character before byte _i is a word character of the last
+/// URL passes.
+function __rs_url_word_before(_s, _i) {
+	if (_i <= 0) return false;
+	var _k = _i - 1;
+	while (_k > 0 && _i - _k < 4 && _s[_k] >= 128 && _s[_k] < 192) _k -= 1;
+	return __rs_url_word_at(_s, _k) > 0;
+}
 
 /// The end of "<word>://" when a word that starts at _i (at a boundary,
 /// possibly empty) is followed by "://", or -1.
 function __rs_url_word_end(_s, _i) {
-	if (__rs_is_url_word(__rs_at(_s, _i - 1))) return -1;
+	if (__rs_url_word_before(_s, _i)) return -1;
 	var _j = _i;
-	while (__rs_is_url_word(__rs_at(_s, _j))) _j += 1;
+	var _w = __rs_url_word_at(_s, _j);
+	while (_w > 0) {
+		_j += _w;
+		_w = __rs_url_word_at(_s, _j);
+	}
 	if (!__rs_has(_s, _j, [58, 47, 47], false)) return -1;
 	return _j + 3;
 }
@@ -212,15 +236,26 @@ function __rs_rule_bearer(_s, _i) {
 function __rs_is_bearer_char(_b) { return __rs_is_alnum(_b) || _b == 45 || _b == 46 || _b == 95 || _b == 126 || _b == 43 || _b == 47; }
 
 function __rs_is_b64url(_b) { return __rs_is_word(_b) || _b == 45; }
+/// Version 7's JWT rule in linear time: at an "eyJ" after an ASCII word
+/// boundary the whole pattern is tried; when it fails, every later start in
+/// the same [A-Za-z0-9_-] segment would fail the same way, so the segment
+/// is passed over unchanged (contract version 8).
 function __rs_rule_jwt(_s, _i) {
 	if (__rs_at(_s, _i) != 101 || !__rs_has(_s, _i, [101, 121, 74], false) || !__rs_boundary_before(_s, _i)) return -1;
+	var _seg = _i;
+	while (__rs_is_b64url(__rs_at(_s, _seg))) _seg += 1;
 	var _j = _i + 3;
-	if (!__rs_is_b64url(__rs_at(_s, _j))) return -1;
-	while (__rs_is_b64url(__rs_at(_s, _j))) _j += 1;
-	if (__rs_at(_s, _j) != 46 || !__rs_is_b64url(__rs_at(_s, _j + 1))) return -1;
-	_j += 1;
-	while (__rs_is_b64url(__rs_at(_s, _j))) _j += 1;
-	if (__rs_at(_s, _j) != 46) return -1;
+	var _ok = __rs_is_b64url(__rs_at(_s, _j));
+	if (_ok) {
+		_j = _seg;
+		_ok = __rs_at(_s, _j) == 46 && __rs_is_b64url(__rs_at(_s, _j + 1));
+	}
+	if (_ok) {
+		_j += 1;
+		while (__rs_is_b64url(__rs_at(_s, _j))) _j += 1;
+		_ok = __rs_at(_s, _j) == 46;
+	}
+	if (!_ok) return { stop: _seg, out: __rs_slice(_s, _i, _seg) };
 	_j += 1;
 	while (__rs_is_b64url(__rs_at(_s, _j))) _j += 1;
 	return { stop: _j, out: __rs_token_bytes() };
@@ -499,8 +534,8 @@ function __rs_scrub_rule(_rule, _s, _i) {
 		case 7: return __rs_rule_ipv4(_s, _i);
 		case 8: return __rs_rule_ipv6_full(_s, _i);
 		case 9: return __rs_rule_ipv6_short(_s, _i);
-		case 10: return __rs_rule_ipv6_mapped(_s, _i);
-		case 11: return __rs_rule_long_run(_s, _i);
+		case 10: return __rs_rule_long_run(_s, _i);
+		case 11: return __rs_rule_ipv6_mapped(_s, _i);
 		case 12: return __rs_rule_url_userinfo(_s, _i);
 		case 13: return __rs_rule_url_query(_s, _i);
 	}
@@ -536,9 +571,9 @@ function __rs_scrub_tables() {
 				case 7: _start[_b] = __rs_is_digit(_b); _block[_b] = __rs_is_word(_b); break;
 				case 8: _start[_b] = __rs_is_hex_byte(_b); _block[_b] = __rs_is_word(_b); break;
 				case 9: _start[_b] = __rs_is_hex_colon(_b); break;
-				case 10: _start[_b] = __rs_is_hex_colon(_b); _block[_b] = __rs_is_hex_colon(_b); break;
-				case 11: _start[_b] = __rs_is_run_char(_b); _block[_b] = __rs_is_run_char(_b); break;
-				default: _start[_b] = __rs_is_url_word(_b) || _b == 58; _block[_b] = __rs_is_url_word(_b); break;
+				case 10: _start[_b] = __rs_is_run_char(_b); _block[_b] = __rs_is_run_char(_b); break;
+				case 11: _start[_b] = __rs_is_hex_colon(_b); _block[_b] = __rs_is_hex_colon(_b); break;
+				default: _start[_b] = __rs_is_url_word(_b) || _b == 58 || _b >= 192; _block[_b] = __rs_is_url_word(_b); break;
 			}
 		}
 		_tables[_rule] = [_start, _block];

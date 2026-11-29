@@ -8,7 +8,8 @@
 - IPv6 addresses are scrubbed. The scrub's hex test shared its name with another SDK function, which replaced it, so no IPv6 address became `[ip]` on the device. Short forms are covered too (`::1`, `fe80::1`), and an IPv4-mapped address (`::ffff:1.2.3.4`) is one `[ip]`. A test now fails if two SDK functions share a name.
 - After every other rule, a last pass finds each `://` after a word of any kind (`1.https://`, `x_https://`, `éhttps://`, `(://`) and removes its `user:password@`, its query and its fragment. A URL loses its `user:password@` up to the last `@`, a query keeps going through `(` and `)`, and white space is read as the server reads it (a no-break space ends a query or follows `Bearer`).
 - A Windows home folder is found after any character (`1C:\Users\ann`), and an empty home folder name (`C:\Users\/`) becomes `~`.
-- Every scrub rule runs in time linear in its input; unchanged text is copied in spans, and a rule is only tried where its first byte can match.
+- The IPv4-mapped rule runs after the long-run rule, so it never starts inside a long run, and the last URL pass never treats white space outside ASCII as part of the word before `://`.
+- Every scrub rule runs in time linear in its input, the JWT rule included (`-eyJ-eyJ...` would be rescanned from every start); unchanged text is copied in spans, and a rule is only tried where its first byte can match.
 
 ## 0.2.0 - 2026-11-19
 
