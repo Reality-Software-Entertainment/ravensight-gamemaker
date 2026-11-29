@@ -10,8 +10,8 @@ const { cases, timing } = vectors;
 
 test('the shared vectors are contract version 8', () => {
   assert.equal(vectors.version, 8);
-  assert.equal(cases.length, 128);
-  assert.equal(timing.cases.length, 50);
+  assert.equal(cases.length, 132);
+  assert.equal(timing.cases.length, 51);
 });
 
 for (const c of cases) {

@@ -12,6 +12,7 @@
 //  5. IPv4 and full IPv6 become [ip]; so does compressed IPv6 with a digit
 //  6. a run of 32 or more of [A-Za-z0-9+/=_-] becomes [token] unless it is
 //     a name in a call or member place, or a path with evidence; then an
+//     address glued to the end of an [email] becomes [email], and an
 //     IPv4-mapped address (::ffff:1.2.3.4) is one [ip]
 //  7. last, every "://" after a word of any kind (a word byte is an ASCII
 //     letter or digit, _ + . - or any character outside ASCII that is not
@@ -288,15 +289,23 @@ function __rs_email_end(_s, _i) {
 	return -1;
 }
 
-/// An email address becomes [email]. Another may start exactly where one
-/// ends, with no lookbehind for that try (user@mail.com_admin@mail.com is
-/// two addresses), as on the server (contract version 8).
+/// An email address becomes [email] (version 7's rule).
 function __rs_rule_email(_s, _i) {
 	if (!__rs_is_local_char(__rs_at(_s, _i)) || __rs_is_local_char(__rs_at(_s, _i - 1))) return -1;
 	var _e = __rs_email_end(_s, _i);
 	if (_e < 0) return -1;
+	return { stop: _e, out: __rs_email_bytes() };
+}
+
+/// After the long runs: at the end of an [email], another address may start
+/// exactly there (user@mail.com_admin@mail.com); each one glued on becomes
+/// [email] too (contract version 8). Only ever removes more than version 7.
+function __rs_rule_glued_email(_s, _i) {
+	if (!__rs_has(_s, _i, __rs_email_bytes(), false)) return -1;
+	var _e = _i + 7;
 	var _out = __rs_email_bytes();
 	var _next = __rs_email_end(_s, _e);
+	if (_next < 0) return -1;
 	while (_next >= 0) {
 		__rs_append(_out, __rs_email_bytes(), 0, 7);
 		_e = _next;
@@ -553,9 +562,10 @@ function __rs_scrub_rule(_rule, _s, _i) {
 		case 8: return __rs_rule_ipv6_full(_s, _i);
 		case 9: return __rs_rule_ipv6_short(_s, _i);
 		case 10: return __rs_rule_long_run(_s, _i);
-		case 11: return __rs_rule_ipv6_mapped(_s, _i);
-		case 12: return __rs_rule_url_userinfo(_s, _i);
-		case 13: return __rs_rule_url_query(_s, _i);
+		case 11: return __rs_rule_glued_email(_s, _i);
+		case 12: return __rs_rule_ipv6_mapped(_s, _i);
+		case 13: return __rs_rule_url_userinfo(_s, _i);
+		case 14: return __rs_rule_url_query(_s, _i);
 	}
 	return -1;
 }
@@ -573,8 +583,8 @@ function __rs_append(_out, _src, _from, _to) {
 /// (each rule's own start check stays; these only skip calls).
 function __rs_scrub_tables() {
 	if (variable_global_exists("__rs_scrub_tables")) return global.__rs_scrub_tables;
-	var _tables = array_create(14, 0);
-	for (var _rule = 0; _rule < 14; _rule++) {
+	var _tables = array_create(15, 0);
+	for (var _rule = 0; _rule < 15; _rule++) {
 		var _start = array_create(256, false);
 		var _block = array_create(256, false);
 		for (var _b = 0; _b < 256; _b++) {
@@ -590,7 +600,8 @@ function __rs_scrub_tables() {
 				case 8: _start[_b] = __rs_is_hex_byte(_b); _block[_b] = __rs_is_word(_b); break;
 				case 9: _start[_b] = __rs_is_hex_colon(_b); break;
 				case 10: _start[_b] = __rs_is_run_char(_b); _block[_b] = __rs_is_run_char(_b); break;
-				case 11: _start[_b] = __rs_is_hex_colon(_b); _block[_b] = __rs_is_hex_colon(_b); break;
+				case 11: _start[_b] = _b == 91; break;
+				case 12: _start[_b] = __rs_is_hex_colon(_b); _block[_b] = __rs_is_hex_colon(_b); break;
 				default: _start[_b] = __rs_is_url_word(_b) || _b == 58 || _b >= 192; _block[_b] = __rs_is_url_word(_b); break;
 			}
 		}
@@ -607,7 +618,7 @@ function __rs_scrub(_text) {
 	if (!is_string(_text) || _text == "") return _text;
 	var _s = __rs_utf8_bytes(_text);
 	var _tables = __rs_scrub_tables();
-	for (var _rule = 0; _rule <= 13; _rule++) {
+	for (var _rule = 0; _rule <= 14; _rule++) {
 		var _out = [];
 		var _i = 0;
 		var _copied = 0;
