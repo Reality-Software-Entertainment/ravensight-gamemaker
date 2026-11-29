@@ -11,7 +11,7 @@ Preview: not yet verified inside GameMaker; tested with the GML run under
 Node 24 through stand-ins for the GameMaker built-ins it calls (see
 "Running the tests").
 
-Version 0.2.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
+Version 0.2.1. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
 each GameMaker API gives and where the SDK degrades.
 
 ## Install
@@ -19,10 +19,10 @@ each GameMaker API gives and where the SDK degrades.
 Nothing is published to a package registry or an asset store, and there
 are no release downloads yet. Take the files from the public repository,
 [ravensight-gamemaker](https://github.com/Reality-Software-Entertainment/ravensight-gamemaker),
-at the tag `v0.2.0`:
+at the tag `v0.2.1`:
 
 ```sh
-git clone --branch v0.2.0 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
+git clone --branch v0.2.1 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
 ```
 
 The SDK is five scripts and one object:
@@ -190,8 +190,9 @@ ravensight_progression("complete", "forest_1", { score: 1200 });
   sent as written; the server scrubs it.
 - **Automatic capture** is on by default through
   `exception_unhandled_handler`. An unhandled exception ends a GameMaker
-  game, so the SDK saves it (scrubbed on the device first: emails, tokens
-  and keys, IP addresses, home folder names, URL queries) and sends it on
+  game, so the SDK saves it (scrubbed on the device first: emails, tokens,
+  keys and long random strings, IPv4 and IPv6 addresses, home folder
+  names, URL queries) and sends it on
   the next launch as `rs_source = "uncaught"`. At most 5 such records are
   kept, for 30 days; an opt-out or a reset deletes them.
 - A handler your game set before `ravensight_init` still runs after the

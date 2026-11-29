@@ -46,3 +46,17 @@ test('every function called is defined in the SDK or is a GameMaker built-in', (
     }
   }
 });
+
+// GameMaker has one global namespace for script functions: a second
+// definition replaces the first. The scrub's byte test __rs_is_hex was
+// shadowed by the core's string test of the same name, so no IPv6 address
+// was ever scrubbed on the device (fixed in 0.2.1).
+test('no function is defined twice across the scripts', () => {
+  const seen = new Map();
+  for (const { name, text } of sources) {
+    for (const m of strip(text).matchAll(/function\s+(\w+)\s*\(/g)) {
+      assert.ok(!seen.has(m[1]), `${m[1]} is defined in ${seen.get(m[1])} and ${name}`);
+      seen.set(m[1], name);
+    }
+  }
+});

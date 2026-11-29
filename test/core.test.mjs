@@ -89,7 +89,7 @@ test('start: settings first, game_started queued at once with the start time, th
   assert.equal(settings.headers['X-API-Key'], KEY);
   const session = h.answer('/api/v1/session', 201, { token: 'tok', expiresIn: 3600, origin: ORIGIN_A });
   const body = JSON.parse(session.body);
-  assert.equal(body.sdk, 'gamemaker/0.2.0');
+  assert.equal(body.sdk, 'gamemaker/0.2.1');
   deepEq(body.device, { model: 'Pixel 7', osVersion: '14' });
   assert.match(body.deviceId, /^[0-9a-f]{32}-macos$/);
   assert.equal(h.files.ravensight_device_id, body.deviceId);
@@ -673,7 +673,9 @@ test('a 413 for one event drops it, never retried as it was; a client rs_fp is n
   assert.equal(h.g.__rs_core_delivery_stats(h.c).dropped_refused, 1);
   h.g.__rs_core_track_error(h.c, 'error', 'm', { props: { rs_fp: 'v1:0000000000000000' } });
   assert.equal(h.c.pending.at(-1).data.rs_fp, undefined);
-  const big = 'a'.repeat(100000);
+  // Words, not one run: a run of 32 or more letters is a token (contract
+  // version 7), and this checks the cut, not the scrub.
+  const big = 'a '.repeat(50000);
   h.g.__rs_core_adopt_error_capture(h.c, { enabled: true });
   assert.equal(h.g.__rs_core_capture_error(h.c, { source: 'uncaught', message: big, stack: big }), true);
   assert.equal(h.c.pending.at(-1).data.rs_message.length, 200);
