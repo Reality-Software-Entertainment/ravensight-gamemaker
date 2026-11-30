@@ -51,7 +51,7 @@ test('init: settings with the key header, a session naming the SDK and the devic
   assert.equal(settings.url, 'https://api.test/api/v1/settings');
   assert.equal(settings.headers['X-API-Key'], KEY);
   const first = answer(w, '/session', 429, { error: 'rate_limited' }, { 'Retry-After': '5' });
-  assert.equal(JSON.parse(first.body).sdk, 'gamemaker/0.2.0');
+  assert.equal(JSON.parse(first.body).sdk, 'gamemaker/0.2.1');
   assert.equal(JSON.parse(first.body).platform, 'Windows');
   assert.equal(JSON.parse(first.body).device.gpu, 'Test GPU 3000');
   assert.equal(JSON.parse(first.body).device.osVersion, '15.1');

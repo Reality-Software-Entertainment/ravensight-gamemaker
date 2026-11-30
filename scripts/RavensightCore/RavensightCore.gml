@@ -21,7 +21,7 @@
 //
 // Part of ravensight-gamemaker. MIT licensed.
 
-#macro RAVENSIGHT_VERSION "0.2.0"
+#macro RAVENSIGHT_VERSION "0.2.1"
 #macro RAVENSIGHT_SDK_NAME "gamemaker"
 #macro RAVENSIGHT_DEFAULT_API_URL "https://api.ravensight.io"
 #macro __RS_MAX_BATCH 50
