@@ -40,6 +40,10 @@
 #macro RAVENSIGHT_PT_VIEW_MAX_ABS 1000000
 #macro RAVENSIGHT_PT_VIEW_MIN_DIRECTION 0.000001
 #macro RAVENSIGHT_PT_VIEW_DECIMALS 3
+#macro RAVENSIGHT_PT_FRAME_CHUNK_BYTES 36864
+#macro RAVENSIGHT_PT_FRAME_MAX_BYTES 16777216
+#macro RAVENSIGHT_PT_FRAME_MAX_SIDE 16384
+#macro RAVENSIGHT_PT_FRAME_CAPTURE_GUARD_MS 2000
 
 // ------------------------------------------------------------------ public
 
@@ -94,6 +98,46 @@ function ravensight_set_playtest_view_provider(_fn) {
 		return;
 	}
 	global.__ravensight_pt_view = _fn;
+}
+
+/// Registers the game's frames for the playtest (contract section 11): the
+/// runner sees the game through PNGs the game takes itself, so it needs no
+/// screen capture permission. When the runner asks for a frame, `_fn(_delivery)`
+/// is called from the SDK's Step event. Hand the frame back with
+/// ravensight_playtest_deliver_frame(_delivery, _frame), inside the call or
+/// later (after drawing, in a Draw event), where `_frame` is
+///   { width: 1280, height: 720, png: buffer }   // png: a buffer of the PNG file
+/// (an optional `size` says how many of the buffer's bytes are the PNG), or
+/// undefined for no frame. A frame not delivered within 2,000 ms of real time
+/// is sent as none. Only the playtest runner that launched the game reads it,
+/// on this machine, when it asks; nothing is sent to Ravensight. Register it
+/// with the time handler, before ravensight_init or in the same step, so the
+/// hello offers it. Pass undefined to remove it.
+function ravensight_set_playtest_frame_provider(_fn) {
+	if (is_undefined(_fn)) {
+		global.__ravensight_pt_frame = undefined;
+		return;
+	}
+	if (!is_method(_fn)) {
+		show_debug_message("Ravensight: ravensight_set_playtest_frame_provider needs a function; ignored");
+		return;
+	}
+	global.__ravensight_pt_frame = _fn;
+}
+
+/// Hands a frame to the playtest runner: `_delivery` is what the frame
+/// provider was called with, `_frame` is { width, height, png[, size] } or
+/// undefined for none. The PNG's bytes are copied before it returns, so the
+/// game may delete its buffer straight after. Only the first delivery for a
+/// request counts; a second one, or one after the 2,000 ms capture guard or
+/// after the runner went away, is ignored.
+function ravensight_playtest_deliver_frame(_delivery, _frame) {
+	if (!is_struct(_delivery)) return;
+	var _c = _delivery[$ "__core"];
+	if (!is_struct(_c) || is_undefined(_c.capture)) return;
+	if (_c.capture.delivered || _c.capture.ticket != _delivery[$ "__ticket"]) return;
+	_c.capture.delivered = true;
+	_c.capture.image = __rs_pt_frame_copy(_frame);
 }
 
 /// True while an authenticated playtest runner is connected.
@@ -190,6 +234,11 @@ function __rs_pt_view_provider() {
 	return global.__ravensight_pt_view;
 }
 
+function __rs_pt_frame_provider() {
+	if (!variable_global_exists("__ravensight_pt_frame") || !is_method(global.__ravensight_pt_frame)) return undefined;
+	return global.__ravensight_pt_frame;
+}
+
 // ------------------------------------------------------------- the core
 
 /// The engine neutral state machine every SDK shares (the reference game
@@ -206,7 +255,17 @@ function __rs_pt_core_new(_initialScale) {
 		watchdogAt: -1,
 		timeoutMs: RAVENSIGHT_PT_TIMEOUT_DEFAULT,
 		advance: undefined,
-		out: []
+		out: [],
+		// Game frames (section 11): the capture waiting for its frame, the
+		// ticket of the delivery it waits for, and the current frame (a copy
+		// of its PNG in frameBuf; frameId 0 before the first one).
+		capture: undefined,
+		ticket: 0,
+		frameId: 0,
+		frameWidth: 0,
+		frameHeight: 0,
+		frameBytes: 0,
+		frameBuf: -1
 	};
 }
 
@@ -215,7 +274,7 @@ function __rs_pt_core_engine_scale(_c) {
 }
 
 function __rs_pt_core_busy(_c) {
-	return !is_undefined(_c.advance);
+	return !is_undefined(_c.advance) || !is_undefined(_c.capture);
 }
 
 function __rs_pt_core_state(_c) {
@@ -278,8 +337,8 @@ function __rs_pt_timeout_param(_params, _id) {
 	return _t;
 }
 
-/// One request: its answer, or undefined when it is deferred (advance answers
-/// from a later frame). Every comparison is exact.
+/// One request: its answer, or undefined when it is deferred (advance, and a
+/// frame capture waiting for its frame, answer from a later step). Every comparison is exact.
 function __rs_pt_core_handle(_c, _request) {
 	var _eps = math_get_epsilon();
 	math_set_epsilon(0);
@@ -346,6 +405,12 @@ function __rs_pt_core_handle_exact(_c, _r) {
 			if (_wantView && _params[$ "view3d"] == true && !is_undefined(_provider)) _state.result.view3d = __rs_pt_view3d_read(_provider);
 			return _state;
 		}
+		case "frame": {
+			// Section 11: only from a game with a frame provider.
+			var _frameProvider = __rs_pt_frame_provider();
+			if (!is_undefined(_frameProvider)) return __rs_pt_frame_request(_c, _id, _params, _frameProvider);
+			break;
+		}
 	}
 	return __rs_pt_error(_id, -32601, "unknown method");
 }
@@ -372,7 +437,14 @@ function __rs_pt_core_frame(_c, _realMs, _scaledMs) {
 	if (!is_undefined(_c.advance)) {
 		if (_c.clock - _c.advance.startClock >= _c.advance.ms) __rs_pt_core_finish_advance(_c, false);
 		else if (_c.realNow - _c.advance.startReal >= _c.advance.guard) __rs_pt_core_finish_advance(_c, true);
-	} else if (_c.paused && _c.watchdogAt >= 0 && _c.realNow >= _c.watchdogAt) {
+		math_set_epsilon(_eps);
+		return;
+	}
+	// A capture answers once its frame arrived, or with none after the guard.
+	if (!is_undefined(_c.capture) && (_c.capture.delivered || _c.realNow - _c.capture.startReal >= RAVENSIGHT_PT_FRAME_CAPTURE_GUARD_MS)) {
+		array_push(_c.out, __rs_pt_frame_finish(_c));
+	}
+	if (_c.paused && _c.watchdogAt >= 0 && _c.realNow >= _c.watchdogAt) {
 		// A pause always ends (contract section 4, rule 1): the handler is
 		// asked once for the running scale, and whatever it answers the clock
 		// runs again. The runner learns whether the game's own code refused.
@@ -389,6 +461,16 @@ function __rs_pt_core_frame(_c, _realMs, _scaledMs) {
 function __rs_pt_core_disconnect(_c) {
 	_c.advance = undefined;
 	_c.watchdogAt = -1;
+	// A capture ends unanswered; a later delivery is ignored.
+	if (!is_undefined(_c.capture)) {
+		if (_c.capture.delivered && is_struct(_c.capture.image)) buffer_delete(_c.capture.image.buf);
+		_c.capture = undefined;
+	}
+	_c.ticket += 1;
+	if (_c.frameId > 0) buffer_delete(_c.frameBuf);
+	_c.frameId = 0;
+	_c.frameBytes = 0;
+	_c.frameBuf = -1;
 	if (!__rs_pt_core_move(_c, false, _c.initialScale)) {
 		_c.paused = false;
 		_c.scale = _c.initialScale;
@@ -522,14 +604,152 @@ function __rs_pt_view_name(_v) {
 	return _out;
 }
 
-/// The hello's capabilities with the 3D view offered (vectors view3d.hello):
-/// "view3d" after the others when the game can answer it, never for a
-/// pause_mode "none" hello, which lists nothing.
-function __rs_pt_hello_capabilities(_mode, _view3d) {
+/// The hello's capabilities with the 3D view and frames offered (vectors
+/// view3d.hello, frame.hello): "view3d" after the others and "frame" last
+/// when the game can answer them, never for a pause_mode "none" hello, which
+/// lists nothing.
+function __rs_pt_hello_capabilities(_mode, _view3d, _frame) {
 	var _caps = [];
 	array_copy(_caps, 0, _mode.capabilities, 0, array_length(_mode.capabilities));
-	if (_mode.pause_mode != "none" && _view3d) array_push(_caps, "view3d");
+	if (_mode.pause_mode != "none" && _view3d == true) array_push(_caps, "view3d");
+	if (_mode.pause_mode != "none" && _frame == true) array_push(_caps, "frame");
 	return _caps;
+}
+
+// -------------------------------------------------------------- game frames
+
+/// `frame` (section 11): a capture (no id and no offset) or a chunk of the
+/// current frame. A capture asks the provider and answers at once when it
+/// delivered inside the call, else later from __rs_pt_core_frame.
+function __rs_pt_frame_request(_c, _id, _params, _provider) {
+	var _hasId = variable_struct_exists(_params, "id");
+	var _hasOffset = variable_struct_exists(_params, "offset");
+	if (_hasId || _hasOffset) {
+		var _fid = __rs_pt_int(_params[$ "id"]);
+		var _offset = __rs_pt_int(_params[$ "offset"]);
+		if (!_hasId || !_hasOffset || is_undefined(_fid) || is_undefined(_offset) || _c.frameId == 0 || _fid != _c.frameId || _offset < 0 || _offset >= _c.frameBytes) {
+			return __rs_pt_error(_id, -32602, "id must be the current frame and offset inside it");
+		}
+		if (_c.paused && _c.watchdogAt >= 0) __rs_pt_core_arm(_c, _c.timeoutMs);
+		var _chunk = __rs_pt_ok(_c, _id);
+		_chunk.result.frame = __rs_pt_frame_chunk(_c, _offset, false);
+		return _chunk;
+	}
+	if (_c.paused && _c.watchdogAt >= 0) __rs_pt_core_arm(_c, _c.timeoutMs);
+	_c.ticket += 1;
+	_c.capture = { id: _id, startReal: _c.realNow, ticket: _c.ticket, delivered: false, image: undefined };
+	try {
+		_provider({ __core: _c, __ticket: _c.ticket });
+	} catch (_e) {
+		// A provider that fails answers no frame (unless it delivered first).
+		if (!_c.capture.delivered) {
+			_c.capture.delivered = true;
+			_c.capture.image = undefined;
+		}
+	}
+	if (_c.capture.delivered) return __rs_pt_frame_finish(_c);
+	return undefined;
+}
+
+/// Ends the capture: its frame, when one arrived in limits, becomes the
+/// current frame (a new id) and the answer carries its first chunk; otherwise
+/// the answer's frame is null and the current frame stays.
+function __rs_pt_frame_finish(_c) {
+	var _capture = _c.capture;
+	_c.capture = undefined;
+	var _answer = __rs_pt_ok(_c, _capture.id);
+	var _image = _capture.delivered ? _capture.image : undefined;
+	if (!is_struct(_image)) {
+		_answer.result.frame = pointer_null;
+		return _answer;
+	}
+	if (_c.frameId > 0) buffer_delete(_c.frameBuf);
+	_c.frameBuf = _image.buf;
+	_c.frameBytes = _image.size;
+	_c.frameWidth = _image.width;
+	_c.frameHeight = _image.height;
+	_c.frameId += 1;
+	_answer.result.frame = __rs_pt_frame_chunk(_c, 0, true);
+	return _answer;
+}
+
+/// A copy of the game's frame the SDK may keep, { width, height, size, buf },
+/// or undefined when it is not a frame in limits: sides 1 to 16,384, a PNG
+/// buffer of 1 to 16,777,216 bytes.
+function __rs_pt_frame_copy(_frame) {
+	if (!is_struct(_frame)) return undefined;
+	var _copy = undefined;
+	try {
+		var _w = __rs_pt_int(_frame[$ "width"]);
+		var _h = __rs_pt_int(_frame[$ "height"]);
+		var _png = _frame[$ "png"];
+		var _size = -1;
+		var _usable = !is_undefined(_w) && !is_undefined(_h) && _w >= 1 && _h >= 1 && _w <= RAVENSIGHT_PT_FRAME_MAX_SIDE && _h <= RAVENSIGHT_PT_FRAME_MAX_SIDE;
+		_usable = _usable && !is_undefined(_png) && !is_string(_png) && !is_bool(_png) && !is_struct(_png) && !is_array(_png) && buffer_exists(_png);
+		if (_usable) {
+			_size = buffer_get_size(_png);
+			if (variable_struct_exists(_frame, "size")) {
+				var _given = __rs_pt_int(_frame[$ "size"]);
+				_size = (is_undefined(_given) || _given > _size) ? -1 : _given;
+			}
+		}
+		if (_usable && _size >= 1 && _size <= RAVENSIGHT_PT_FRAME_MAX_BYTES) {
+			var _buf = buffer_create(_size, buffer_fixed, 1);
+			buffer_copy(_png, 0, _size, _buf, 0);
+			_copy = { width: _w, height: _h, size: _size, buf: _buf };
+		}
+	} catch (_e) {
+		_copy = undefined;
+	}
+	return _copy;
+}
+
+/// The answer's frame object: id, offset and the base64 of up to 36,864
+/// bytes from offset (width, height and bytes too for a capture).
+function __rs_pt_frame_chunk(_c, _offset, _withSize) {
+	var _count = min(RAVENSIGHT_PT_FRAME_CHUNK_BYTES, _c.frameBytes - _offset);
+	var _f = { id: _c.frameId };
+	if (_withSize) {
+		_f.width = _c.frameWidth;
+		_f.height = _c.frameHeight;
+		_f.bytes = _c.frameBytes;
+	}
+	_f.offset = _offset;
+	_f.data = __rs_pt_base64(_c.frameBuf, _offset, _count);
+	return _f;
+}
+
+/// Standard base64 (RFC 4648, "+" and "/", padded) of `_count` bytes of a
+/// buffer from `_offset`, written through a buffer so a chunk costs one
+/// pass, not a string copy per character.
+function __rs_pt_base64(_buf, _offset, _count) {
+	var _alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+	var _table = array_create(64, 0);
+	for (var _k = 0; _k < 64; _k++) _table[_k] = string_ord_at(_alphabet, _k + 1);
+	var _out = buffer_create(floor((_count + 2) / 3) * 4 + 1, buffer_fixed, 1);
+	var _i = 0;
+	while (_i + 3 <= _count) {
+		var _v = (buffer_peek(_buf, _offset + _i, buffer_u8) << 16) | (buffer_peek(_buf, _offset + _i + 1, buffer_u8) << 8) | buffer_peek(_buf, _offset + _i + 2, buffer_u8);
+		buffer_write(_out, buffer_u8, _table[(_v >> 18) & 63]);
+		buffer_write(_out, buffer_u8, _table[(_v >> 12) & 63]);
+		buffer_write(_out, buffer_u8, _table[(_v >> 6) & 63]);
+		buffer_write(_out, buffer_u8, _table[_v & 63]);
+		_i += 3;
+	}
+	var _left = _count - _i;
+	if (_left > 0) {
+		var _last = buffer_peek(_buf, _offset + _i, buffer_u8) << 16;
+		if (_left == 2) _last = _last | (buffer_peek(_buf, _offset + _i + 1, buffer_u8) << 8);
+		buffer_write(_out, buffer_u8, _table[(_last >> 18) & 63]);
+		buffer_write(_out, buffer_u8, _table[(_last >> 12) & 63]);
+		buffer_write(_out, buffer_u8, _left == 2 ? _table[(_last >> 6) & 63] : 61);
+		buffer_write(_out, buffer_u8, 61);
+	}
+	buffer_write(_out, buffer_u8, 0);
+	buffer_seek(_out, buffer_seek_start, 0);
+	var _text = buffer_read(_out, buffer_string);
+	buffer_delete(_out);
+	return _text;
 }
 
 // --------------------------------------------------------- the handshake
@@ -629,7 +849,7 @@ function __rs_pt_hello_mode(_engineClock, _hooked, _stops) {
 function __rs_pt_hello(_pt) {
 	var _h = __rs_pt_handler();
 	var _m = __rs_pt_hello_mode(false, !is_undefined(_h), !is_undefined(_h) && _h.stops);
-	var _caps = __rs_pt_hello_capabilities(_m, !is_undefined(__rs_pt_view_provider()));
+	var _caps = __rs_pt_hello_capabilities(_m, !is_undefined(__rs_pt_view_provider()), !is_undefined(__rs_pt_frame_provider()));
 	var _mode = _m.pause_mode;
 	var _unscaled = _m.unscaled_time;
 	return { jsonrpc: "2.0", id: 0, method: "hello", params: {

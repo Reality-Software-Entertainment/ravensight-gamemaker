@@ -171,6 +171,13 @@ export function createWorld(options = {}) {
       return s;
     },
     buffer_peek: (id, off) => buffer(id).data[off],
+    buffer_copy: (src, srcOff, size, dest, destOff) => {
+      const from = buffer(src).data.slice(srcOff, srcOff + size);
+      const d = buffer(dest);
+      ensure(d, destOff + size);
+      d.data.set(from, destOff);
+      d.used = Math.max(d.used, destOff + size);
+    },
     buffer_seek: (id, base, off) => { buffer(id).pos = off; },
     buffer_tell: id => buffer(id).pos,
     buffer_get_size: id => buffer(id).data.length,

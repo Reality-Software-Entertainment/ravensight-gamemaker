@@ -529,6 +529,8 @@ var _dt = delta_time / 1000000 * ravensight_playtest_time_scale();
 | `ravensight_set_playtest_time_handler(fn, unscaled_time_stops)` | The game's time handler: `fn(scale)` returns `true` once applied. `undefined` removes it. |
 | `ravensight_playtest_time_scale()` | `0` while paused by the runner, below `1` in slow motion, otherwise `1`. Always `1` outside a playtest run. |
 | `ravensight_set_playtest_view_provider(fn)` | The game's 3D view for the playtest: `fn()` returns the view struct, or `undefined` for none right now. `undefined` removes it. See "3D view for the playtest". |
+| `ravensight_set_playtest_frame_provider(fn)` | The game's frames for the playtest: `fn(delivery)` is called when the runner wants one. `undefined` removes it. See "Game frames for the playtest". |
+| `ravensight_playtest_deliver_frame(delivery, frame)` | Hands the frame back: `{ width, height, png }` with `png` a buffer of the PNG file, or `undefined` for none. |
 | `ravensight_playtest_time_connected()` | `true` while an authenticated runner is connected. |
 
 Not compiled or run by GameMaker here: the logic and the line protocol run
@@ -574,6 +576,56 @@ ravensight_set_playtest_view_provider(function() {
 - Only the playtest runner that launched the game reads the view, on the
   same machine, and only when it asks. Nothing is sent to Ravensight, and
   nothing is read when no runner asks.
+
+### Game frames for the playtest
+
+The playtest runner has to see your game. It can take a screenshot of the
+window, but on some systems that needs a permission the person running the
+playtest may not have given. Your game can hand the runner its own frames
+instead. It is off until you register a frame provider, and it needs the
+time handler too: a game whose hello offers no pause offers no frames.
+
+The runner asks from the SDK's Step event, before anything is drawn, so the
+usual way is to remember the request and answer it once the frame is drawn:
+
+```gml
+// Create event, next to the time handler
+global.frame_wanted = undefined;
+ravensight_set_playtest_frame_provider(function(_delivery) {
+	global.frame_wanted = _delivery;   // the runner asked: send the next drawn frame
+});
+
+// Draw GUI End event, once everything is on screen
+if (!is_undefined(global.frame_wanted)) {
+	var _delivery = global.frame_wanted;
+	global.frame_wanted = undefined;
+	var _file = "ravensight_frame.png";
+	screen_save(_file);
+	var _png = buffer_load(_file);
+	ravensight_playtest_deliver_frame(_delivery, { width: window_get_width(), height: window_get_height(), png: _png });
+	buffer_delete(_png);   // the SDK has copied it
+	file_delete(_file);
+}
+```
+
+- Give the PNG's own width and height, and the whole drawable area as the
+  player sees it. `png` is a buffer holding the PNG file (add `size` when
+  only the first bytes of the buffer are the PNG). The SDK copies the bytes
+  at once, so delete your buffer straight after.
+- A provider that has the frame already can call
+  `ravensight_playtest_deliver_frame` inside the call; the runner gets the
+  answer straight away.
+- Your game keeps drawing while the runner holds it paused, so frames work
+  while paused and taking one does not run game time.
+- The SDK sends no frame when the provider throws, delivers `undefined`,
+  gives a side outside 1 to 16,384 pixels, no bytes or more than 16,777,216
+  bytes, or delivers nothing within 2,000 ms of real time. A delivery after
+  that, or a second one, is ignored.
+- Register it next to the time handler, before `ravensight_init` or in the
+  same step, so the hello offers it. `undefined` removes it.
+- Only the playtest runner that launched the game reads the frames, on the
+  same machine, in pieces of 36,864 bytes, and only when it asks. Nothing is
+  sent to Ravensight.
 
 ## HTML5 and GX.games
 

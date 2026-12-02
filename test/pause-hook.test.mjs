@@ -6,6 +6,7 @@
 // stand-in for GameMaker's raw TCP functions and Async Networking event.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { createWorld } from './gml-runtime.mjs';
 
@@ -597,4 +598,238 @@ test('view3d: the hello offers it with a handler and a provider, and the runner 
   bare.gml.ravensight_init({ optional: true });
   bare.gml.__rs_pt_async_network(load({ type: 4, id: bare.net.connects.at(-1).socket, succeeded: true }));
   assert.match(bare.net.sent[0].text, /"capabilities":\[\]/, 'no handler: nothing offered');
+});
+
+// ------------------------------------------------------- game frames (11)
+
+const FR = vectors.frame;
+const sha256 = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
+/** A GML buffer holding these bytes, as a game's buffer_load would give it. */
+const gmlBuffer = (gml, bytes) => {
+  const buf = gml.buffer_create(Math.max(1, bytes.length), 0, 1);
+  for (const b of bytes) gml.buffer_write(buf, gml.buffer_u8, b);
+  return buf;
+};
+const imageBytes = length => Uint8Array.from({ length }, (_, i) => (i * 7 + 3) % 256);
+
+test('frame: the limits match the vectors', () => {
+  assert.equal(g.RAVENSIGHT_PT_FRAME_CHUNK_BYTES, FR.limits.chunk_bytes);
+  assert.equal(g.RAVENSIGHT_PT_FRAME_MAX_BYTES, FR.limits.max_bytes);
+  assert.equal(g.RAVENSIGHT_PT_FRAME_MAX_SIDE, FR.limits.max_side);
+  assert.equal(g.RAVENSIGHT_PT_FRAME_CAPTURE_GUARD_MS, FR.limits.capture_guard_ms);
+});
+
+test('frame: every base64 row', () => {
+  assert.ok(FR.base64.length >= 7);
+  for (const row of FR.base64) {
+    const bytes = Buffer.from(row.bytes_hex, 'hex');
+    const buf = gmlBuffer(g, bytes);
+    assert.equal(g.__rs_pt_base64(buf, 0, bytes.length), row.base64, row.bytes_hex);
+    g.buffer_delete(buf);
+  }
+  // From an offset inside a larger buffer.
+  const buf = gmlBuffer(g, Buffer.from('00666f6f', 'hex'));
+  assert.equal(g.__rs_pt_base64(buf, 1, 3), 'Zm9v');
+});
+
+test('frame: the code first hello rows', () => {
+  const rows = FR.hello.filter(c => c.engine_clock === false);
+  assert.equal(rows.length, 4);
+  for (const c of rows) {
+    const mode = g.__rs_pt_hello_mode(false, c.handler, false);
+    assert.deepEqual(plain(g.__rs_pt_hello_capabilities(mode, c.view3d, c.frame)), c.expect.capabilities, c.name);
+  }
+});
+
+/**
+ * One frame.requests row in a fresh world. `form` "now" delivers inside the
+ * provider call; "later" keeps the delivery and hands the frame over after
+ * the next engine frame of 16 ms (the row's delivery "after_frame"), or
+ * never for "never".
+ */
+function runFrameRow(row, form) {
+  const w = createWorld();
+  const gml = w.gml;
+  const image = row.image ? imageBytes(row.image.length) : undefined;
+  let pending;
+  let calls = 0;
+  const give = delivery => {
+    if (row.provider === 'image') {
+      const buf = gmlBuffer(gml, image);
+      // An empty image is a buffer with no PNG bytes in it.
+      gml.ravensight_playtest_deliver_frame(delivery, { width: row.image.width, height: row.image.height, png: buf, size: image.length });
+      gml.buffer_delete(buf); // the SDK copied it
+    } else gml.ravensight_playtest_deliver_frame(delivery, undefined);
+  };
+  if (row.provider !== 'none') {
+    gml.ravensight_set_playtest_frame_provider(delivery => {
+      calls += 1;
+      if (row.provider === 'throws') throw new Error('the screen is gone');
+      if (row.provider === 'never') return;
+      if (form === 'later' && row.delivery === 'after_frame') pending = delivery;
+      else give(delivery);
+    });
+  }
+  const c = gml.__rs_pt_core_new(1);
+  if (row.start === 'paused') assert.equal(gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 99, method: 'pause' }).result.paused, true);
+  row.steps.forEach((step, n) => {
+    const label = `${row.name} (${form}) step ${n}`;
+    const before = { paused: c.paused, scale: c.scale, clock: c.clock, frameId: c.frameId, watchdogAt: c.watchdogAt };
+    let answer = gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: n + 1, ...structuredClone(step.request) });
+    if (answer === undefined) {
+      assert.ok(gml.__rs_pt_core_busy(c), `${label}: held`);
+      // Frames of 16 ms until the answer is out, at most 2,100 ms.
+      for (let elapsed = 0; c.out.length === 0 && elapsed < 2100; elapsed += 16) {
+        gml.__rs_pt_core_frame(c, 16, undefined);
+        if (pending) {
+          const d = pending;
+          pending = undefined;
+          give(d);
+        }
+      }
+      const out = gml.__rs_pt_core_take(c);
+      assert.equal(out.length, 1, `${label}: one answer`);
+      answer = out[0];
+      assert.ok(!gml.__rs_pt_core_busy(c), `${label}: no longer held`);
+    }
+    const a = JSON.parse(gml.__rs_pt_encode(answer));
+    assert.equal(a.id, n + 1, label);
+    if (step.expect.error !== undefined) {
+      assert.equal(a.error.code, step.expect.error, label);
+      assert.equal(c.frameId, before.frameId, `${label}: frame kept`);
+      assert.equal(c.watchdogAt, before.watchdogAt, `${label}: an error changes nothing`);
+    } else {
+      assert.equal(a.error, undefined, label);
+      if (step.expect.result) subset(a.result, step.expect.result, label);
+      assert.ok('frame' in a.result, `${label}: frame key`);
+      if (step.expect.frame === null) {
+        assert.equal(a.result.frame, null, label);
+        assert.equal(c.frameId, before.frameId, `${label}: frame kept`);
+      } else {
+        const { chunk_length: length, chunk_sha256: digest, ...keys } = step.expect.frame;
+        subset(a.result.frame, keys, label);
+        assert.equal('width' in a.result.frame, !step.request.params, `${label}: only a capture carries the size`);
+        const data = Buffer.from(a.result.frame.data, 'base64');
+        assert.equal(data.toString('base64'), a.result.frame.data, `${label}: standard padded base64`);
+        assert.equal(data.length, length, `${label}: chunk length`);
+        assert.equal(sha256(data), digest, `${label}: chunk sha256`);
+      }
+      assert.equal(c.paused, before.paused, `${label}: pause unchanged`);
+      assert.equal(c.scale, before.scale, `${label}: scale unchanged`);
+      assert.equal(c.clock, before.clock, `${label}: clock unchanged`);
+      if (c.paused) assert.ok(c.watchdogAt >= before.watchdogAt, `${label}: watchdog re-armed`);
+    }
+  });
+  if (row.provider === 'none') assert.equal(calls, 0);
+  return w;
+}
+
+test('frame: every request row, with the frame delivered in the call and later', () => {
+  assert.ok(FR.requests.length >= 13);
+  let runs = 0;
+  for (const row of FR.requests) {
+    if (row.delivery === 'immediate') {
+      runFrameRow(row, 'now');
+      runs += 1;
+    }
+    runFrameRow(row, 'later');
+    runs += 1;
+  }
+  assert.ok(runs > FR.requests.length);
+});
+
+test('frame: a late or second delivery is ignored, and the runner going away drops a capture', () => {
+  const w = createWorld();
+  const gml = w.gml;
+  const held = [];
+  gml.ravensight_set_playtest_frame_provider(delivery => { held.push(delivery); });
+  const c = gml.__rs_pt_core_new(1);
+  const png = gmlBuffer(gml, [1, 2, 3]);
+  assert.equal(gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 1, method: 'frame' }), undefined);
+  for (let i = 0; i < 125; i++) gml.__rs_pt_core_frame(c, 16, undefined); // 2,000 ms
+  let out = gml.__rs_pt_core_take(c);
+  assert.equal(out.length, 1);
+  assert.match(gml.__rs_pt_encode(out[0]), /"frame":null/);
+  gml.ravensight_playtest_deliver_frame(held[0], { width: 2, height: 2, png });
+  gml.__rs_pt_core_frame(c, 16, undefined);
+  assert.equal(gml.__rs_pt_core_take(c).length, 0, 'after the guard');
+  assert.equal(c.frameId, 0);
+
+  assert.equal(gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 2, method: 'frame' }), undefined);
+  gml.ravensight_playtest_deliver_frame(held[0], { width: 2, height: 2, png }); // the old delivery
+  gml.ravensight_playtest_deliver_frame(held[1], { width: 2, height: 2, png });
+  gml.ravensight_playtest_deliver_frame(held[1], undefined); // a second one
+  gml.__rs_pt_core_frame(c, 16, undefined);
+  out = gml.__rs_pt_core_take(c);
+  assert.equal(out.length, 1);
+  assert.deepEqual(plain(out[0].result.frame), { id: 1, width: 2, height: 2, bytes: 3, offset: 0, data: 'AQID' });
+
+  assert.equal(gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 3, method: 'frame' }), undefined);
+  gml.__rs_pt_core_disconnect(c);
+  gml.ravensight_playtest_deliver_frame(held[2], { width: 2, height: 2, png });
+  gml.__rs_pt_core_frame(c, 16, undefined);
+  assert.equal(gml.__rs_pt_core_take(c).length, 0, 'after the runner went away');
+  assert.ok(!gml.__rs_pt_core_busy(c));
+});
+
+test('frame: odd frames are no frame; without a provider the method is unknown', () => {
+  const gml = createWorld().gml;
+  const png = gmlBuffer(gml, [1, 2, 3]);
+  for (const odd of [42, 'frame', true, [], { width: 2, height: 2 }, { width: 2, height: 2, png: 'x' }, { width: 2.5, height: 2, png },
+    { width: 2, height: 16385, png }, { width: '2', height: 2, png }, { width: 2, height: 2, png, size: 4 }, { width: 2, height: 2, png, size: 0 },
+    { width: 2, height: 2, png: 9999 }]) {
+    assert.equal(gml.__rs_pt_frame_copy(odd), undefined, JSON.stringify(odd));
+  }
+  const kept = gml.__rs_pt_frame_copy({ width: 2, height: 2, png, size: 2 });
+  assert.equal(kept.size, 2);
+  gml.ravensight_set_playtest_frame_provider(undefined);
+  const c = gml.__rs_pt_core_new(1);
+  assert.equal(gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 1, method: 'frame' }).error.code, -32601);
+  gml.ravensight_set_playtest_frame_provider('not a function');
+  assert.equal(gml.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 2, method: 'frame' }).error.code, -32601);
+});
+
+test('frame: the hello offers it last with a handler, and the runner reads a frame in chunks over the socket', () => {
+  const w = createWorld({ env: ENV, osType: 1 });
+  w.gml.__rs_glue_random_hex = () => HS.game_challenge;
+  w.gml.ravensight_set_playtest_time_handler(() => true, false);
+  w.gml.ravensight_set_playtest_view_provider(() => undefined);
+  let wanted;
+  w.gml.ravensight_set_playtest_frame_provider(delivery => { wanted = delivery; });
+  w.gml.ravensight_init({ optional: true });
+  const load = entries => ({ get: k => entries[k] });
+  const socket = w.net.connects.at(-1).socket;
+  w.gml.__rs_pt_async_network(load({ type: 4, id: socket, succeeded: true }));
+  assert.deepEqual(JSON.parse(w.net.sent[0].text).params.capabilities, ['pause', 'resume', 'time_scale', 'advance', 'state', 'view3d', 'frame']);
+  const send = text => {
+    const bytes = Buffer.from(text, 'utf8');
+    const buf = w.gml.buffer_create(bytes.length, 0, 1);
+    for (const b of bytes) w.gml.buffer_write(buf, w.gml.buffer_u8, b);
+    w.gml.__rs_pt_async_network(load({ type: 3, id: socket, buffer: buf, size: bytes.length }));
+  };
+  send(JSON.stringify(HS.accept.answer) + '\n');
+  send('{"jsonrpc":"2.0","id":1,"method":"pause"}\n{"jsonrpc":"2.0","id":2,"method":"frame"}\n{"jsonrpc":"2.0","id":3,"method":"state"}\n');
+  const sentBefore = w.net.sent.length;
+  assert.ok(wanted, 'the provider was asked');
+  // The game draws, then hands the frame over; the next step answers, then the held state.
+  const png = imageBytes(40000);
+  const buf = gmlBuffer(w.gml, png);
+  w.gml.ravensight_playtest_deliver_frame(wanted, { width: 4, height: 3, png: buf });
+  w.gml.buffer_delete(buf);
+  assert.equal(w.net.sent.length, sentBefore, 'nothing before the step');
+  w.clock.timer += 16000;
+  w.gml.__rs_pt_step();
+  const [frame, state] = w.net.sent.slice(sentBefore).map(s => JSON.parse(s.text));
+  assert.equal(frame.id, 2);
+  assert.equal(frame.result.frame.bytes, 40000);
+  assert.equal(frame.result.frame.data.length, 49152);
+  assert.equal(state.id, 3);
+  assert.ok(w.net.sent.slice(sentBefore).every(s => s.text.length < 65536), 'under the line cap');
+  send('{"jsonrpc":"2.0","id":4,"method":"frame","params":{"id":1,"offset":36864}}\n');
+  const chunk = JSON.parse(w.net.sent.at(-1).text);
+  const all = Buffer.concat([Buffer.from(frame.result.frame.data, 'base64'), Buffer.from(chunk.result.frame.data, 'base64')]);
+  assert.deepEqual(new Uint8Array(all), png);
+  assert.equal(w.gml.ravensight_playtest_time_scale(), 0, 'still paused');
+  w.gml.ravensight_set_playtest_frame_provider(undefined);
+  w.gml.ravensight_set_playtest_view_provider(undefined);
 });
