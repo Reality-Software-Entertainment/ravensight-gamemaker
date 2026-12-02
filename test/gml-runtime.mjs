@@ -127,6 +127,10 @@ export function createWorld(options = {}) {
     variable_global_exists: k => Object.prototype.hasOwnProperty.call(gml.global, k),
     // maths
     floor: Math.floor, ceil: Math.ceil, abs: Math.abs, min: Math.min, max: Math.max, round: Math.round,
+    sqrt: Math.sqrt,
+    // A pointer value: not undefined, a number, a string, an array or a struct,
+    // so __rs_json_encode writes it as null (GameMaker's pointer_null).
+    pointer_null: Symbol('pointer_null'),
     is_nan: v => typeof v === 'number' && Number.isNaN(v),
     is_infinity: v => v === Infinity || v === -Infinity,
     // GameMaker compares reals within this epsilon (0.00001 by default; 0

@@ -35,6 +35,11 @@
 #macro RAVENSIGHT_PT_ADVANCE_MIN 1
 #macro RAVENSIGHT_PT_ADVANCE_MAX 10000
 #macro RAVENSIGHT_PT_GUARD_EXTRA_MS 5000
+#macro RAVENSIGHT_PT_VIEW_MAX_BYTES 4096
+#macro RAVENSIGHT_PT_VIEW_MAX_NAME_CHARS 64
+#macro RAVENSIGHT_PT_VIEW_MAX_ABS 1000000
+#macro RAVENSIGHT_PT_VIEW_MIN_DIRECTION 0.000001
+#macro RAVENSIGHT_PT_VIEW_DECIMALS 3
 
 // ------------------------------------------------------------------ public
 
@@ -64,6 +69,31 @@ function ravensight_set_playtest_time_handler(_fn, _unscaledTimeStops) {
 		return;
 	}
 	global.__ravensight_pt_handler = { fn: _fn, stops: _unscaledTimeStops == true };
+}
+
+/// Registers the game's 3D view for the playtest (contract section 9):
+/// `_fn()` returns a struct in metres with Y up,
+///   { camera: { position: [x, y, z], forward: [x, y, z], up: [x, y, z],
+///               obstructed: false, obstructed_by: "Wall" },
+///     player: { name: "Player", position: [x, y, z], velocity: [x, y, z],
+///               grounded: true, against_wall: false },   // optional
+///     world: { min: [x, y, z], max: [x, y, z] },          // optional
+///     game_paused: false }
+/// or undefined when there is no 3D view right now. Only the playtest runner
+/// that launched the game reads it, on this machine, when it asks; nothing is
+/// sent to Ravensight. Register it with the time handler, before
+/// ravensight_init or in the same step, so the hello offers it. Pass
+/// undefined to remove it.
+function ravensight_set_playtest_view_provider(_fn) {
+	if (is_undefined(_fn)) {
+		global.__ravensight_pt_view = undefined;
+		return;
+	}
+	if (!is_method(_fn)) {
+		show_debug_message("Ravensight: ravensight_set_playtest_view_provider needs a function; ignored");
+		return;
+	}
+	global.__ravensight_pt_view = _fn;
 }
 
 /// True while an authenticated playtest runner is connected.
@@ -153,6 +183,11 @@ function __rs_pt() {
 function __rs_pt_handler() {
 	if (!variable_global_exists("__ravensight_pt_handler") || !is_struct(global.__ravensight_pt_handler)) return undefined;
 	return global.__ravensight_pt_handler;
+}
+
+function __rs_pt_view_provider() {
+	if (!variable_global_exists("__ravensight_pt_view") || !is_method(global.__ravensight_pt_view)) return undefined;
+	return global.__ravensight_pt_view;
 }
 
 // ------------------------------------------------------------- the core
@@ -300,9 +335,17 @@ function __rs_pt_core_handle_exact(_c, _r) {
 			_c.advance = { id: _id, ms: _ms, timeoutMs: _t, startClock: _c.clock, startReal: _c.realNow, guard: _ms / _c.scale + RAVENSIGHT_PT_GUARD_EXTRA_MS };
 			return undefined;
 		}
-		case "state":
+		case "state": {
+			var _wantView = variable_struct_exists(_params, "view3d");
+			if (_wantView && !is_bool(_params[$ "view3d"])) return __rs_pt_error(_id, -32602, "view3d must be true or false");
 			if (_c.paused && _c.watchdogAt >= 0) __rs_pt_core_arm(_c, _c.timeoutMs);
-			return __rs_pt_ok(_c, _id);
+			var _state = __rs_pt_ok(_c, _id);
+			// The 3D view (section 9): only from a game with a view provider;
+			// a provider that fails answers null, and the request still answers.
+			var _provider = __rs_pt_view_provider();
+			if (_wantView && _params[$ "view3d"] == true && !is_undefined(_provider)) _state.result.view3d = __rs_pt_view3d_read(_provider);
+			return _state;
+		}
 	}
 	return __rs_pt_error(_id, -32601, "unknown method");
 }
@@ -350,6 +393,143 @@ function __rs_pt_core_disconnect(_c) {
 		_c.paused = false;
 		_c.scale = _c.initialScale;
 	}
+}
+
+// ------------------------------------------------------------ the 3D view
+
+/// The view3d of a state answer: the provider's view as it is sent, or
+/// pointer_null (written as JSON null) when it has none, throws, or gives a
+/// view that cannot be sent.
+function __rs_pt_view3d_read(_provider) {
+	var _raw = undefined;
+	try {
+		_raw = _provider();
+	} catch (_e) {
+		_raw = undefined;
+	}
+	var _view = __rs_pt_view3d_encode(_raw);
+	if (is_undefined(_view)) return pointer_null;
+	return _view;
+}
+
+/// What the SDK sends for the view the game gave (contract section 9, "What
+/// an SDK sends"; vectors view3d.encode), or undefined when there is none
+/// to send: no camera, a number that is not finite or is above a million in
+/// size, a vector that is not three numbers, a direction too short to scale,
+/// or more than 4,096 bytes of JSON. Every comparison is exact.
+function __rs_pt_view3d_encode(_raw) {
+	var _eps = math_get_epsilon();
+	math_set_epsilon(0);
+	var _view = undefined;
+	try {
+		_view = __rs_pt_view3d_encode_exact(_raw);
+	} catch (_e) {
+		_view = undefined;
+	}
+	math_set_epsilon(_eps);
+	return _view;
+}
+
+function __rs_pt_view3d_encode_exact(_raw) {
+	if (!is_struct(_raw) || !is_struct(_raw[$ "camera"])) return undefined;
+	var _c = _raw[$ "camera"];
+	var _position = __rs_pt_view_vec(_c[$ "position"]);
+	var _forward = __rs_pt_view_unit(_c[$ "forward"]);
+	var _up = __rs_pt_view_unit(_c[$ "up"]);
+	if (is_undefined(_position) || is_undefined(_forward) || is_undefined(_up)) return undefined;
+	var _camera = { position: _position, forward: _forward, up: _up, obstructed: __rs_pt_view_true(_c[$ "obstructed"]) };
+	if (_camera.obstructed) {
+		var _by = __rs_pt_view_name(_c[$ "obstructed_by"]);
+		if (_by != "") _camera.obstructed_by = _by;
+	}
+	var _out = { camera: _camera };
+	var _p = _raw[$ "player"];
+	if (is_struct(_p)) {
+		var _ppos = __rs_pt_view_vec(_p[$ "position"]);
+		var _pvel = __rs_pt_view_vec(_p[$ "velocity"]);
+		if (is_undefined(_ppos) || is_undefined(_pvel)) return undefined;
+		var _name = __rs_pt_view_name(_p[$ "name"]);
+		if (_name == "") _name = "player";
+		_out.player = { name: _name, position: _ppos, velocity: _pvel,
+			grounded: __rs_pt_view_true(_p[$ "grounded"]), against_wall: __rs_pt_view_true(_p[$ "against_wall"]) };
+	}
+	var _w = _raw[$ "world"];
+	if (is_struct(_w)) {
+		var _min = __rs_pt_view_vec(_w[$ "min"]);
+		var _max = __rs_pt_view_vec(_w[$ "max"]);
+		if (is_undefined(_min) || is_undefined(_max)) return undefined;
+		if (_min[0] <= _max[0] && _min[1] <= _max[1] && _min[2] <= _max[2]) _out.world = { min: _min, max: _max };
+	}
+	_out.game_paused = __rs_pt_view_true(_raw[$ "game_paused"]);
+	if (string_byte_length(__rs_json_encode(_out)) > RAVENSIGHT_PT_VIEW_MAX_BYTES) return undefined;
+	return _out;
+}
+
+/// True only for the boolean true (never 1 or a string).
+function __rs_pt_view_true(_v) {
+	return is_bool(_v) && _v;
+}
+
+/// A finite number at most a million in size.
+function __rs_pt_view_number(_n) {
+	if (is_bool(_n) || !(is_real(_n) || is_int64(_n) || is_int32(_n))) return false;
+	if (is_nan(_n) || is_infinity(_n)) return false;
+	return abs(_n) <= RAVENSIGHT_PT_VIEW_MAX_ABS;
+}
+
+/// Rounded to 3 decimals, half away from zero, never -0.
+function __rs_pt_view_round(_n) {
+	var _r = floor(abs(_n) * 1000 + 0.5) / 1000;
+	if (_n < 0) _r = -_r;
+	if (_r == 0) _r = 0;
+	return _r;
+}
+
+/// Three numbers, rounded, or undefined.
+function __rs_pt_view_vec(_v) {
+	if (!is_array(_v) || array_length(_v) != 3) return undefined;
+	for (var _i = 0; _i < 3; _i++) if (!__rs_pt_view_number(_v[_i])) return undefined;
+	return [__rs_pt_view_round(real(_v[0])), __rs_pt_view_round(real(_v[1])), __rs_pt_view_round(real(_v[2]))];
+}
+
+/// A direction scaled to unit length and rounded, or undefined when it is
+/// not three numbers or is shorter than 0.000001.
+function __rs_pt_view_unit(_v) {
+	if (!is_array(_v) || array_length(_v) != 3) return undefined;
+	for (var _i = 0; _i < 3; _i++) if (!__rs_pt_view_number(_v[_i])) return undefined;
+	var _x = real(_v[0]);
+	var _y = real(_v[1]);
+	var _z = real(_v[2]);
+	var _length = sqrt(_x * _x + _y * _y + _z * _z);
+	if (!(_length >= RAVENSIGHT_PT_VIEW_MIN_DIRECTION)) return undefined;
+	return [__rs_pt_view_round(_x / _length), __rs_pt_view_round(_y / _length), __rs_pt_view_round(_z / _length)];
+}
+
+/// A name without control characters (below U+0020, and U+007F), cut to 64
+/// characters (GameMaker strings count characters, not bytes). Anything
+/// that is not a string is "".
+function __rs_pt_view_name(_v) {
+	if (!is_string(_v)) return "";
+	var _out = "";
+	var _kept = 0;
+	var _n = string_length(_v);
+	for (var _i = 1; _i <= _n && _kept < RAVENSIGHT_PT_VIEW_MAX_NAME_CHARS; _i++) {
+		var _c = string_ord_at(_v, _i);
+		if (_c < 32 || _c == 127) continue;
+		_out += string_char_at(_v, _i);
+		_kept += 1;
+	}
+	return _out;
+}
+
+/// The hello's capabilities with the 3D view offered (vectors view3d.hello):
+/// "view3d" after the others when the game can answer it, never for a
+/// pause_mode "none" hello, which lists nothing.
+function __rs_pt_hello_capabilities(_mode, _view3d) {
+	var _caps = [];
+	array_copy(_caps, 0, _mode.capabilities, 0, array_length(_mode.capabilities));
+	if (_mode.pause_mode != "none" && _view3d) array_push(_caps, "view3d");
+	return _caps;
 }
 
 // --------------------------------------------------------- the handshake
@@ -449,7 +629,7 @@ function __rs_pt_hello_mode(_engineClock, _hooked, _stops) {
 function __rs_pt_hello(_pt) {
 	var _h = __rs_pt_handler();
 	var _m = __rs_pt_hello_mode(false, !is_undefined(_h), !is_undefined(_h) && _h.stops);
-	var _caps = _m.capabilities;
+	var _caps = __rs_pt_hello_capabilities(_m, !is_undefined(__rs_pt_view_provider()));
 	var _mode = _m.pause_mode;
 	var _unscaled = _m.unscaled_time;
 	return { jsonrpc: "2.0", id: 0, method: "hello", params: {

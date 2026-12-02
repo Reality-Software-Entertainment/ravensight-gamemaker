@@ -433,3 +433,168 @@ test('outside a playtest run nothing opens and the scale is 1', () => {
   assert.equal(w.gml.ravensight_playtest_time_connected(), false);
   assert.ok(w.logs.every(l => !l.includes(HS.nonce)));
 });
+
+// ---------------------------------------------------------- the 3D view
+
+const V3 = vectors.view3d;
+/** A vectors view as a game would give it: "NaN" and the infinities as numbers. */
+const gameView = v => {
+  if (v === 'NaN') return NaN;
+  if (v === 'Infinity') return Infinity;
+  if (v === '-Infinity') return -Infinity;
+  if (Array.isArray(v)) return v.map(gameView);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, gameView(x)]));
+  return v;
+};
+/** `actual` is exactly `expected`: the same keys, numbers within 0.001. */
+const sameView = (actual, expected, label) => {
+  if (typeof expected === 'number') {
+    assert.equal(typeof actual, 'number', label);
+    assert.ok(Math.abs(actual - expected) <= 0.001, `${label}: ${actual} is not ${expected}`);
+    return;
+  }
+  if (expected === null || typeof expected !== 'object') return assert.deepEqual(actual, expected, label);
+  if (Array.isArray(expected)) {
+    assert.ok(Array.isArray(actual), `${label}: not an array`);
+    assert.equal(actual.length, expected.length, `${label}: length`);
+    expected.forEach((x, i) => sameView(actual[i], x, `${label}[${i}]`));
+    return;
+  }
+  assert.deepEqual(Object.keys(actual).sort(), Object.keys(expected).sort(), `${label}: keys`);
+  for (const k of Object.keys(expected)) sameView(actual[k], expected[k], `${label}.${k}`);
+};
+/** A state answer as the runner reads it off the wire. */
+const wire = answer => JSON.parse(g.__rs_pt_encode(answer));
+
+test('view3d: the limits match the vectors', () => {
+  assert.equal(g.RAVENSIGHT_PT_VIEW_MAX_BYTES, V3.limits.max_bytes);
+  assert.equal(g.RAVENSIGHT_PT_VIEW_MAX_NAME_CHARS, V3.limits.max_name_chars);
+  assert.equal(g.RAVENSIGHT_PT_VIEW_MAX_ABS, V3.limits.max_abs);
+  assert.equal(g.RAVENSIGHT_PT_VIEW_MIN_DIRECTION, V3.limits.min_direction_length);
+  assert.equal(g.RAVENSIGHT_PT_VIEW_DECIMALS, V3.limits.decimals);
+});
+
+test('view3d: every encode row sends what the vectors say', () => {
+  assert.ok(V3.encode.length >= 21);
+  for (const row of V3.encode) {
+    const got = g.__rs_pt_view3d_encode(gameView(row.view));
+    if (row.expect === null) {
+      assert.equal(got, undefined, row.name);
+    } else {
+      sameView(plain(got), row.expect, row.name);
+      sameView(JSON.parse(g.__rs_json_encode(got)), row.expect, `${row.name} (JSON)`);
+    }
+  }
+});
+
+test('view3d: the code first hello rows', () => {
+  const rows = V3.hello.filter(c => c.engine_clock === false);
+  assert.equal(rows.length, 3);
+  for (const c of rows) {
+    const mode = g.__rs_pt_hello_mode(false, c.handler, false);
+    assert.deepEqual(plain(g.__rs_pt_hello_capabilities(mode, c.view3d)), c.expect.capabilities, c.name);
+  }
+});
+
+test('view3d: every state request answers as the vectors say', () => {
+  try {
+    for (const row of V3.requests) {
+      if (row.provider === 'view') g.ravensight_set_playtest_view_provider(() => gameView(row.view));
+      else if (row.provider === 'no_view') g.ravensight_set_playtest_view_provider(() => undefined);
+      else if (row.provider === 'throws') g.ravensight_set_playtest_view_provider(() => { throw new Error('the camera is gone'); });
+      else g.ravensight_set_playtest_view_provider(undefined);
+      const c = freshCore(row.start);
+      const answer = g.__rs_pt_core_handle(c, structuredClone(row.request));
+      if (row.expect.error !== undefined) {
+        assert.equal(answer.error.code, row.expect.error, row.name);
+        subset(g.__rs_pt_core_state(c), row.expect.after, `${row.name} (after)`);
+        continue;
+      }
+      const w = wire(answer);
+      assert.equal(w.error, undefined, row.name);
+      subset(w.result, row.expect.result, row.name);
+      if (row.expect.no_view3d) assert.ok(!('view3d' in w.result), `${row.name}: no view3d key`);
+      else if (row.expect.view3d === null) {
+        assert.ok(g.__rs_pt_encode(answer).includes('"view3d":null'), `${row.name}: "view3d":null`);
+      } else sameView(w.result.view3d, row.expect.view3d, row.name);
+    }
+  } finally {
+    g.ravensight_set_playtest_view_provider(undefined);
+  }
+});
+
+test('view3d: a state request re-arms the watchdog even when the provider throws', () => {
+  try {
+    g.ravensight_set_playtest_view_provider(() => { throw new Error('no camera'); });
+    const c = freshCore('running');
+    g.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 1, method: 'pause', params: { timeout_ms: 1000 } });
+    g.__rs_pt_core_frame(c, 900, undefined);
+    const answer = g.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 2, method: 'state', params: { view3d: true } });
+    assert.equal(wire(answer).result.view3d, null);
+    g.__rs_pt_core_frame(c, 900, undefined);
+    assert.equal(c.paused, true, 're-armed');
+    g.__rs_pt_core_frame(c, 200, undefined);
+    assert.equal(c.paused, false, 'the watchdog ends it');
+    assert.equal(g.__rs_pt_core_handle(c, { jsonrpc: '2.0', id: 3, method: 'state', params: { view3d: null } }).error.code, -32602);
+  } finally {
+    g.ravensight_set_playtest_view_provider(undefined);
+  }
+});
+
+test('view3d: booleans are true only when exactly true; odd provider answers are null', () => {
+  const base = { camera: { position: [0, 0, 0], forward: [0, 0, -1], up: [0, 1, 0], obstructed: 1, obstructed_by: 'Wall' }, game_paused: 'yes' };
+  const got = plain(g.__rs_pt_view3d_encode(base));
+  assert.equal(got.camera.obstructed, false);
+  assert.ok(!('obstructed_by' in got.camera));
+  assert.equal(got.game_paused, false);
+  for (const odd of [42, 'view', true, { camera: 'here' }, { camera: { position: [1, 2, 3] } }]) {
+    assert.equal(g.__rs_pt_view3d_encode(odd), undefined, JSON.stringify(odd));
+  }
+  assert.equal(g.__rs_pt_view_round(-0.0004), 0);
+  assert.ok(!Object.is(g.__rs_pt_view_round(-0.0004), -0), 'never -0');
+  assert.equal(g.__rs_pt_view_round(0.0005), 0.001);
+  assert.equal(g.__rs_pt_view_round(-0.0005), -0.001);
+  assert.equal(g.__rs_json_number(0.577), '0.577');
+  assert.equal(g.__rs_json_encode([NaN, Infinity, []]), '[null,null,[]]');
+});
+
+test('view3d: names are cut by characters, not bytes', () => {
+  const view = { camera: { position: [0, 0, 0], forward: [0, 0, -1], up: [0, 1, 0], obstructed: true, obstructed_by: 'Wall\u007f\u001f_03' },
+    player: { name: 'é'.repeat(70), position: [0, 0, 0], velocity: [0, 0, 0] } };
+  const got = plain(g.__rs_pt_view3d_encode(view));
+  assert.equal(got.player.name, 'é'.repeat(64));
+  assert.equal(got.camera.obstructed_by, 'Wall_03');
+  view.player.name = '😀'.repeat(80);
+  view.camera.obstructed_by = view.player.name;
+  assert.ok(g.__rs_json_encode(g.__rs_pt_view3d_encode(view)).length < 4096, 'a real view stays far under the cap');
+});
+
+test('view3d: the hello offers it with a handler and a provider, and the runner reads it', () => {
+  const w = createWorld({ env: ENV, osType: 1 });
+  w.gml.__rs_glue_random_hex = () => HS.game_challenge;
+  w.gml.ravensight_set_playtest_time_handler(() => true, false);
+  w.gml.ravensight_set_playtest_view_provider(() => gameView(V3.requests[0].view));
+  w.gml.ravensight_init({ optional: true });
+  const load = entries => ({ get: k => entries[k] });
+  const socket = w.net.connects.at(-1).socket;
+  w.gml.__rs_pt_async_network(load({ type: 4, id: socket, succeeded: true }));
+  const hello = JSON.parse(w.net.sent[0].text);
+  assert.deepEqual(hello.params.capabilities, ['pause', 'resume', 'time_scale', 'advance', 'state', 'view3d']);
+  const send = text => {
+    const bytes = Buffer.from(text, 'utf8');
+    const buf = w.gml.buffer_create(bytes.length, 0, 1);
+    for (const b of bytes) w.gml.buffer_write(buf, w.gml.buffer_u8, b);
+    w.gml.__rs_pt_async_network(load({ type: 3, id: socket, buffer: buf, size: bytes.length }));
+  };
+  send(JSON.stringify(HS.accept.answer) + '\n');
+  send('{"jsonrpc":"2.0","id":1,"method":"state","params":{"view3d":true}}\n');
+  const answer = JSON.parse(w.net.sent.at(-1).text);
+  sameView(answer.result.view3d, V3.requests[0].expect.view3d, 'over the socket');
+
+  const bare = createWorld({ env: ENV, osType: 1 });
+  bare.gml.__rs_glue_random_hex = () => HS.game_challenge;
+  bare.gml.ravensight_set_playtest_view_provider(() => gameView(V3.requests[0].view));
+  bare.gml.ravensight_init({ optional: true });
+  bare.gml.__rs_pt_async_network(load({ type: 4, id: bare.net.connects.at(-1).socket, succeeded: true }));
+  assert.match(bare.net.sent[0].text, /"capabilities":\[\]/, 'no handler: nothing offered');
+});

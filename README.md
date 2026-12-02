@@ -528,11 +528,52 @@ var _dt = delta_time / 1000000 * ravensight_playtest_time_scale();
 |---|---|
 | `ravensight_set_playtest_time_handler(fn, unscaled_time_stops)` | The game's time handler: `fn(scale)` returns `true` once applied. `undefined` removes it. |
 | `ravensight_playtest_time_scale()` | `0` while paused by the runner, below `1` in slow motion, otherwise `1`. Always `1` outside a playtest run. |
+| `ravensight_set_playtest_view_provider(fn)` | The game's 3D view for the playtest: `fn()` returns the view struct, or `undefined` for none right now. `undefined` removes it. See "3D view for the playtest". |
 | `ravensight_playtest_time_connected()` | `true` while an authenticated runner is connected. |
 
 Not compiled or run by GameMaker here: the logic and the line protocol run
 under Node against the shared conformance vectors, through stand-ins for
 GameMaker's socket functions.
+
+### 3D view for the playtest
+
+A 3D game can also tell the runner where its camera and player are, so the
+runner can spot a player stuck on the level, fallen out of the world, a
+camera inside a wall or upside down, and moves that go nowhere. It is off
+until you register a view provider, and it needs the time handler too: a
+game whose hello offers no pause offers no view.
+
+```gml
+ravensight_set_playtest_view_provider(function() {
+	if (!instance_exists(obj_camera)) return undefined;   // no 3D view right now
+	return {
+		camera: { position: [cam_x, cam_y, cam_z], forward: [fx, fy, fz], up: [0, 1, 0],
+			obstructed: false },                          // obstructed_by: "Wall" when it is
+		player: { name: "Player", position: [px, py, pz], velocity: [vx, vy, vz],
+			grounded: true, against_wall: false },        // optional
+		world: { min: [-30, -1, -30], max: [30, 12, 30] }, // optional
+		game_paused: false                                 // your own pause menu
+	};
+});
+```
+
+- Positions are in metres, with Y up. Each vector is an array of three
+  numbers. `forward` and `up` are the camera's directions (any length; the
+  SDK scales them). `obstructed` is `true` when solid level geometry is
+  inside the camera's near distance, and `obstructed_by` can name it.
+  `world` is the box around the level's solid geometry; without it there is
+  no "fell out of the world" check. Flags count only when they are exactly
+  `true`.
+- The SDK checks the view before it answers: numbers are rounded to 3
+  decimals, names are cleaned and cut to 64 characters, and a view with a
+  number that is not finite or is above 1,000,000, a vector that is not three
+  numbers, or no camera is sent as no view. A provider that throws also
+  answers no view; it never stops the game or the runner.
+- Register it next to the time handler, before `ravensight_init` or in the
+  same step, so the hello offers it. `undefined` removes it.
+- Only the playtest runner that launched the game reads the view, on the
+  same machine, and only when it asks. Nothing is sent to Ravensight, and
+  nothing is read when no runner asks.
 
 ## HTML5 and GX.games
 
