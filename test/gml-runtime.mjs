@@ -18,7 +18,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const SCRIPTS = ['RavensightBytes', 'RavensightScrub', 'RavensightTyped', 'RavensightCore', 'Ravensight'];
+export const SCRIPTS = ['RavensightBytes', 'RavensightScrub', 'RavensightTyped', 'RavensightCore', 'Ravensight', 'RavensightPlaytest'];
 
 export function translate(source) {
   return source
@@ -41,7 +41,10 @@ export function createWorld(options = {}) {
   let nextMap = 1;
   const buffers = new Map();
   const maps = new Map();
-  const world = { files, requests, logs, clock: { timer: 0, unixMs: 1800000000000 }, epsilon: 0.00001 };
+  // Sockets for the playtest pause hook: every call is recorded; a test
+  // answers through world.gml.__rs_pt_async_network.
+  const net = { sockets: [], connects: [], sent: [], destroyed: [], nextSocket: 1, createResult: options.netCreate, connectResult: options.netConnect ?? 0 };
+  const world = { net, files, requests, logs, clock: { timer: 0, unixMs: 1800000000000 }, epsilon: 0.00001 };
 
   const buffer = id => {
     const b = buffers.get(id);
@@ -213,6 +216,23 @@ export function createWorld(options = {}) {
       requests.push({ id, url, method, headers, body: bodyText, bodyBytes });
       return id;
     },
+    // networking (raw TCP, the playtest pause hook only)
+    network_socket_tcp: 0, network_type_connect: 1, network_type_disconnect: 2, network_type_data: 3, network_type_non_blocking_connect: 4,
+    network_create_socket: type => {
+      if (type !== 0) throw new Error('network_create_socket: only TCP is used');
+      if (net.createResult !== undefined) return net.createResult;
+      const id = net.nextSocket++;
+      net.sockets.push(id);
+      return id;
+    },
+    network_connect_raw_async: (socket, host, port) => { net.connects.push({ socket, host, port }); return net.connectResult; },
+    network_send_raw: (socket, id, size) => {
+      const b = buffer(id);
+      net.sent.push({ socket, text: Buffer.from(b.data.slice(0, size)).toString('utf8') });
+      return size;
+    },
+    network_destroy: socket => { net.destroyed.push(socket); },
+    GM_runtime_version: '2024.11.0.0',
     // engine
     show_debug_message: m => { logs.push(String(m)); },
     get_timer: () => world.clock.timer,

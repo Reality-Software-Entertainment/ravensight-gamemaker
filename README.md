@@ -25,7 +25,7 @@ at the tag `v0.2.1`:
 git clone --branch v0.2.1 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
 ```
 
-The SDK is five scripts and one object:
+The SDK is six scripts and one object:
 
 | Resource | What it holds |
 |---|---|
@@ -34,14 +34,16 @@ The SDK is five scripts and one object:
 | `scripts/RavensightBytes` | JSON, SHA-256, HMAC, CRC-32 and the gzip wrapper |
 | `scripts/RavensightScrub` | The device scrub of automatic error text |
 | `scripts/RavensightTyped` | Typed events, ads, attribution and error events |
-| `objects/obj_ravensight` | Persistent, invisible: Step, Async HTTP and Game End events |
+| `scripts/RavensightPlaytest` | The playtest pause hook (see "Playtest time control") |
+| `objects/obj_ravensight` | Persistent, invisible: Step, Async HTTP, Async Networking and Game End events |
 
 Copy them into your project by hand:
 
-1. Create five scripts with the same names and paste each `.gml` file in.
+1. Create six scripts with the same names and paste each `.gml` file in.
 2. Create an object named `obj_ravensight`, tick Persistent, untick
-   Visible, and give it four events whose code is in
-   `objects/obj_ravensight/`: Create, Step, Async > HTTP, Other > Game End.
+   Visible, and give it five events whose code is in
+   `objects/obj_ravensight/`: Create, Step, Async > HTTP, Async >
+   Networking, Other > Game End.
 
 The `.yy` files beside them follow GameMaker's resource format but have
 not been opened by the GameMaker IDE yet, and there is no local package
@@ -91,6 +93,7 @@ nothing else.
 | `distribution` | none | A short label sent on the session, such as `"demo"` or `"web"`. |
 | `debug` | `false` | Print informational lines too. |
 | `optional` | `false` | Silence the warning an inert start prints. |
+| `playtestControl` | `true` | `false` switches the playtest pause hook off (see "Playtest time control"). |
 
 Every request has a 15 second timeout, kept by the SDK because
 `http_request` has none.
@@ -462,6 +465,71 @@ a playtest run the device id is `pt-<runId>` in memory only, every request
 carries `X-Ravensight-Playtest`, nothing is written, and the saved opt-out
 is ignored. A token without a run id never runs as a real player.
 
+## Playtest time control
+
+A local Ravensight playtest run can freeze this game's clock while the
+playtester decides what to do next, slow it down, or run it for an exact
+stretch of game time, so a fast game is judged on what it shows and not on
+how long the model took to think. GameMaker has no global clock the SDK
+could stop, so **your game owns the pause**: register a handler, and use the
+scale in your own step code.
+
+```gml
+// Before ravensight_init, or in the same step.
+ravensight_set_playtest_time_handler(function(_scale) {
+	global.game_speed = _scale;   // 0 paused, below 1 slowed, 1 normal
+	return true;                  // false refuses the command
+}, false);                        // true: nothing moves on real time while paused
+ravensight_init({ ingestKey: "gt_live_..." });
+
+// In any Step event that moves the game:
+var _dt = delta_time / 1000000 * ravensight_playtest_time_scale();
+```
+
+- **A game that does not register the handler is not paused.** Its SDK still
+  says hello to the runner, but with no capabilities, so the runner plays
+  it in real time exactly as before. Reading
+  `ravensight_playtest_time_scale()` alone is not enough: the handler is how
+  the game says it applies the scale.
+- It starts only when the playtest runner launched the game: the
+  environment has `RAVENSIGHT_PLAYTEST_CONTROL` (a loopback address and a
+  per-launch secret), `RAVENSIGHT_PLAYTEST_TOKEN` and
+  `RAVENSIGHT_PLAYTEST_RUN_ID`, and the export is Windows, macOS or Linux.
+  A player's build never has them, so it opens no socket and nothing
+  changes. HTML5, mobile and console exports never start it. It needs no
+  ingest key and sends no analytics. `playtestControl: false` switches it
+  off.
+- The game connects to the runner on `127.0.0.1` only (retrying every
+  250 ms, at most 40 times), and both sides prove they hold the launch's
+  secret by answering each other's random challenge with an HMAC-SHA256. The
+  secret itself is never sent, logged or saved, and the game obeys nothing
+  before the runner has proved it.
+- A pause always ends: after its timeout of real time (30 seconds unless
+  the runner asks for another) the game resumes on its own. A lost runner,
+  a socket error or any malformed line resumes the game at once and closes
+  the channel for good.
+- The handler is called only when the scale changes; returning `false` (or
+  throwing) refuses the command and leaves the game as it was. When the
+  runner goes, the handler gets `1` back.
+- The socket uses the Async Networking event of the SDK's own object
+  (`obj_ravensight`), and is polled from its Step event; it never blocks a
+  step.
+- GameMaker has no cryptographic random generator. The handshake's
+  challenge is a SHA-256 over the date, `get_timer`, `current_time` and the
+  seeded generator after `randomise()`, as for the device id: fresh per
+  connection, not secret-grade randomness. The runner's own challenge comes
+  from a cryptographic source.
+
+| Function | What it does |
+|---|---|
+| `ravensight_set_playtest_time_handler(fn, unscaled_time_stops)` | The game's time handler: `fn(scale)` returns `true` once applied. `undefined` removes it. |
+| `ravensight_playtest_time_scale()` | `0` while paused by the runner, below `1` in slow motion, otherwise `1`. Always `1` outside a playtest run. |
+| `ravensight_playtest_time_connected()` | `true` while an authenticated runner is connected. |
+
+Not compiled or run by GameMaker here: the logic and the line protocol run
+under Node against the shared conformance vectors, through stand-ins for
+GameMaker's socket functions.
+
 ## HTML5 and GX.games
 
 The same GML runs in a browser export. Requests are cross-origin, so the
@@ -491,7 +559,9 @@ GameMaker has no headless command line runner, so `test/gml-runtime.mjs`
 loads the shipped `.gml` files into Node with three mechanical rewrites
 (`#macro`, the unsigned shift, the `[$`/`[?` accessors) and stand-ins for
 the built-ins they call. The tests cover the delivery contract's signing,
-size and scrub vectors, the core state machine and the glue.
+size and scrub vectors, the core state machine, the glue, and the playtest
+pause hook's shared vectors (`test/pause-hook-vectors.json`, a byte identical
+copy of the platform's file) through a stand-in for the raw TCP socket.
 `test/gml-lint.test.mjs` fails on any JavaScript-only syntax or any call to
 a function that is neither the SDK's nor a GameMaker built-in. This proves
 the logic, not the engine: a difference between a stand-in and the real

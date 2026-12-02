@@ -23,6 +23,7 @@ these built-ins (see the README, "Running the tests").
 | Playtest command line | `environment_get_variable`, `parameter_count`, `parameter_string`: parameter 0 is the executable, the parameters run from 1 to `parameter_count()`. | Possible on desktop. |
 | Identify (salted hash of the account id) | Strings are UTF-8; `string_byte_length` counts bytes. No HMAC (see above). Reals compare within an epsilon, 0.00001 by default, which `math_set_epsilon` can set to 0; `string()` of a real gives decimals or an exponent. | Possible: the SDK's own HMAC-SHA256 over the UTF-8 bytes a `buffer_text` write gives, checked against the identify vectors (CJK, an emoji outside the BMP, a message longer than the 64-byte block). A whole number is checked with the epsilon at 0 and turned into digits one at a time, never with `string()`; past 2^53 - 1 it is refused. The identity file uses the same replace as the queue. |
 | Campaign link from the page address | The manual for `parameter_count` and `parameter_string`: "Note that this function works on the HTML5 platform, retrieving the URL parameters." | Possible in an HTML5 export, not run in a browser: the first `rs_link=` parameter, read once at init. Other exports have no page address; the game passes the id from its own deep link handling with `ravensight_set_campaign_link`. |
+| Playtest pause hook (time control) | Raw TCP: `network_create_socket(network_socket_tcp)`, `network_connect_raw_async`, `network_send_raw`, `network_destroy`; answers in the Async Networking event (`type`, `id`, `succeeded`, `buffer`, `size`). `environment_get_variable` on desktop. No global time scale: `game_set_speed` changes the step rate, not game time. No cryptographic random generator. | Possible on Windows, macOS and Linux exports, with the game owning the pause: the SDK runs the channel, the mutual HMAC handshake (SHA-256 in GML) and the shared core, and gives the scale to a handler the game registers; without one the hello advertises nothing and the runner plays in real time. Every comparison runs with the epsilon at 0. The game's challenge uses the device id's hashed time and generator state (fresh, not secret-grade). Never started on HTML5, mobile or consoles. Checked under Node against the shared vectors; not compiled or run by GameMaker. |
 | Packaging | A local package `.yymps` (Tools > Create Local Package, Import Local Package), or resources added by hand. | The repository ships the resources (`.gml` and `.yy`). The `.yymps` is made in the IDE from a project that imported them; not done here (no IDE). The `.yy` files follow the 2.3+ resource format but have not been loaded by the IDE. |
 
 ## Contract items degraded
@@ -33,6 +34,9 @@ these built-ins (see the README, "Running the tests").
   handler the engine's error box is replaced by a debug line.
 - HTML5 bodies are not compressed.
 - No log trail (`rs_trail` is never sent or persisted).
+- The playtest pause hook needs the game's handler (no engine clock to
+  stop), and its handshake challenge is hashed time and generator state,
+  not a cryptographic random value.
 - Not compiled or run by GameMaker here: the logic is proven under Node,
   the engine integration is not.
 

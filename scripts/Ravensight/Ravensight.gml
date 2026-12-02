@@ -26,6 +26,9 @@
 ///   distribution   a short label sent on the session
 ///   debug          print informational lines too
 ///   optional       silence the warning an inert start prints
+///   playtestControl false switches the playtest pause hook off (see
+///                  RavensightPlaytest); it only ever starts in a run the
+///                  Ravensight playtest runner launched
 function ravensight_init(_options) {
 	if (!is_struct(_options)) _options = {};
 	if (variable_global_exists("__ravensight") && is_struct(global.__ravensight)) {
@@ -47,6 +50,9 @@ function ravensight_init(_options) {
 		inertAccountId: undefined
 	};
 	global.__ravensight = _g;
+	// The playtest pause hook needs no key and sends no analytics: it starts
+	// only when the playtest runner launched this game (RavensightPlaytest).
+	__rs_pt_start(_options);
 	if (_options[$ "enabled"] == false) {
 		__rs_glue_log("info", "disabled by the enabled option; nothing is sent this run");
 		return;
