@@ -366,17 +366,46 @@ function __rs_glue_unix_ms() {
 	return floor(_g.wallAnchor + (_timer - _g.timerAnchor));
 }
 
-/// Hex of hashed time and generator state. GameMaker has no system random
-/// source, so the device id is a SHA-256 over everything that differs
-/// between installs and launches; it is unique per install, not secret.
+/// Hex of hashed time, timing jitter and generator state. GameMaker has no
+/// cryptographic or system random source a game can reach without a native
+/// extension (the random functions are a seeded generator, and the file
+/// sandbox keeps /dev/urandom out of reach), so this is a SHA-256 over
+/// everything that differs between installs, launches and calls:
+///   * the date, current_time, get_timer and delta_time;
+///   * the new seed randomise() picks, and two draws from the generator;
+///   * the address of a fresh buffer (heap placement), fps_real and the
+///     save folder's path, when the platform has them;
+///   * the get_timer reading after each of 32 SHA-256 rounds, in
+///     microseconds, so scheduling and cache jitter count too;
+///   * a pool carried from every earlier call in this run, so a later value
+///     (a playtest challenge) also holds what the device id drew.
+/// Fresh and unique, not a cryptographic generator: someone who knows the
+/// launch time closely can narrow it. The pool moves forward one way.
 function __rs_glue_random_hex(_bytes) {
-	randomise();
+	var _seed = randomise();
+	var _pool = variable_global_exists("__ravensight_entropy") ? global.__ravensight_entropy : "";
+	var _facts = string(date_current_datetime()) + "|" + string(current_time) + "|" + string(get_timer()) + "|" + string(delta_time)
+		+ "|" + string(_seed) + "|" + string(irandom(2147483646)) + "|" + string(irandom(2147483646));
+	var _buf = buffer_create(1, buffer_fixed, 1);
+	try {
+		_facts += "|" + string(buffer_get_address(_buf)) + "|" + string(fps_real) + "|" + string(game_save_id);
+	} catch (_e) {
+		_facts += "|-";
+	}
+	buffer_delete(_buf);
+	var _state = __rs_sha256(__rs_utf8_bytes(_pool + "|" + _facts));
+	var _jitter = "";
+	for (var _i = 0; _i < 32; _i++) {
+		_state = __rs_sha256(_state);
+		_jitter += string(get_timer()) + ",";
+	}
+	var _mix = __rs_hex(_state) + "|" + _pool + "|" + _facts + "|" + _jitter;
+	global.__ravensight_entropy = __rs_hex(__rs_sha256(__rs_utf8_bytes("pool|" + _mix)));
 	var _out = "";
 	var _counter = 0;
 	while (string_length(_out) < _bytes * 2) {
 		_counter += 1;
-		var _seed = string(date_current_datetime()) + "|" + string(get_timer()) + "|" + string(current_time) + "|" + string(random_get_seed()) + "|" + string(irandom(2147483646)) + "|" + string(irandom(2147483646)) + "|" + string(_counter);
-		_out += __rs_hex(__rs_sha256(__rs_utf8_bytes(_seed)));
+		_out += __rs_hex(__rs_sha256(__rs_utf8_bytes("out|" + string(_counter) + "|" + _mix)));
 	}
 	return string_copy(_out, 1, _bytes * 2);
 }

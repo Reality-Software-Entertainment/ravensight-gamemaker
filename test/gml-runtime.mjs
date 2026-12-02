@@ -139,7 +139,7 @@ export function createWorld(options = {}) {
     },
     random: n => (options.random ? options.random() : 0.5) * n,
     irandom: n => Math.floor(Math.random() * (n + 1)),
-    randomise: () => {},
+    randomise: () => Math.floor(Math.random() * 4294967296),
     random_get_seed: () => 1,
     // json
     json_parse: text => JSON.parse(text),
@@ -237,6 +237,11 @@ export function createWorld(options = {}) {
     show_debug_message: m => { logs.push(String(m)); },
     get_timer: () => world.clock.timer,
     current_time: 0,
+    delta_time: 0,
+    fps_real: 60,
+    game_save_id: '/save/',
+    // A stand-in pointer; GameMaker returns the buffer's address in memory.
+    buffer_get_address: id => { buffer(id); return `0x${(0x10000 + id).toString(16)}`; },
     date_get_timezone: () => 0,
     date_set_timezone: () => {},
     timezone_utc: 1,

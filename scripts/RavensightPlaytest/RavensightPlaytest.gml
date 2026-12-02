@@ -330,14 +330,19 @@ function __rs_pt_core_frame(_c, _realMs, _scaledMs) {
 		if (_c.clock - _c.advance.startClock >= _c.advance.ms) __rs_pt_core_finish_advance(_c, false);
 		else if (_c.realNow - _c.advance.startReal >= _c.advance.guard) __rs_pt_core_finish_advance(_c, true);
 	} else if (_c.paused && _c.watchdogAt >= 0 && _c.realNow >= _c.watchdogAt) {
-		__rs_pt_core_move(_c, false, _c.scale);
+		// A pause always ends (contract section 4, rule 1): the handler is
+		// asked once for the running scale, and whatever it answers the clock
+		// runs again. The runner learns whether the game's own code refused.
+		var _refused = !__rs_pt_core_move(_c, false, _c.scale);
+		if (_refused) _c.paused = false;
 		_c.watchdogAt = -1;
-		array_push(_c.out, { jsonrpc: "2.0", method: "auto_resumed", params: { reason: "timeout", clock_ms: _c.clock } });
+		array_push(_c.out, { jsonrpc: "2.0", method: "auto_resumed", params: { reason: "timeout", clock_ms: _c.clock, handler_refused: _refused } });
 	}
 	math_set_epsilon(_eps);
 }
 
-/// The runner is gone: the game's own clock comes back.
+/// The runner is gone: the game's own clock comes back at the scale it
+/// started with, whatever the handler answers (section 4, rule 2).
 function __rs_pt_core_disconnect(_c) {
 	_c.advance = undefined;
 	_c.watchdogAt = -1;
@@ -427,18 +432,26 @@ function __rs_pt_verify_answer_exact(_m, _keyBytes, _gameChallenge) {
 	return __rs_pt_proof(_keyBytes, "game", _rc);
 }
 
+/// What the hello says about time (contract section 3, hello_modes in the
+/// vectors). `_engineClock` is true when the SDK stops the engine's own clock
+/// (never here: the game multiplies its own delta time by the scale),
+/// `_hooked` when the game registered a handler, `_stops` what it declared.
+/// Without a clock or a handler nothing would stop: "none", "unknown" and no
+/// capabilities, whatever the game declared.
+function __rs_pt_hello_mode(_engineClock, _hooked, _stops) {
+	if (_hooked) return { pause_mode: "callback", unscaled_time: _stops ? "stops" : "keeps_running", capabilities: ["pause", "resume", "time_scale", "advance", "state"] };
+	if (_engineClock) return { pause_mode: "engine", unscaled_time: "keeps_running", capabilities: ["pause", "resume", "time_scale", "advance", "state"] };
+	return { pause_mode: "none", unscaled_time: "unknown", capabilities: [] };
+}
+
 /// The hello (step 1). Without a registered handler the game cannot be
-/// paused, so it advertises nothing and the runner plays it in real time.
+/// paused, so it says pause_mode "none" and the runner plays it in real time.
 function __rs_pt_hello(_pt) {
 	var _h = __rs_pt_handler();
-	var _caps = [];
-	var _mode = "none";
-	var _unscaled = "unknown";
-	if (!is_undefined(_h)) {
-		_caps = ["pause", "resume", "time_scale", "advance", "state"];
-		_mode = "callback";
-		_unscaled = _h.stops ? "stops" : "keeps_running";
-	}
+	var _m = __rs_pt_hello_mode(false, !is_undefined(_h), !is_undefined(_h) && _h.stops);
+	var _caps = _m.capabilities;
+	var _mode = _m.pause_mode;
+	var _unscaled = _m.unscaled_time;
 	return { jsonrpc: "2.0", id: 0, method: "hello", params: {
 		protocol: RAVENSIGHT_PT_PROTOCOL,
 		game_challenge: _pt.gameChallenge,

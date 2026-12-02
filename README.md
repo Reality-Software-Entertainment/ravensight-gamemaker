@@ -399,10 +399,10 @@ The id goes lowercased, as `campaignLink`, on the session:
 ## What it sends, and what it does not
 
 - **A random device id per install**: 32 hex characters, a dash and the OS
-  name, saved in the game's save area. GameMaker has no system random
-  source, so it is a SHA-256 over the time, the timer and the generator's
-  state; it is unique per install, never derived from hardware or an
-  account, and `ravensight_reset_device_id()` replaces it.
+  name, saved in the game's save area. GameMaker gives a game no system
+  random source, so it is a SHA-256 over the time, the timer, timing jitter
+  and the generator's state; it is unique per install, never derived from
+  hardware or an account, and `ravensight_reset_device_id()` replaces it.
 - **A salted hash of your own account id**, only when your game calls
   `ravensight_identify()`, once per session (see "Identify players who
   sign in").
@@ -487,8 +487,8 @@ var _dt = delta_time / 1000000 * ravensight_playtest_time_scale();
 ```
 
 - **A game that does not register the handler is not paused.** Its SDK still
-  says hello to the runner, but with no capabilities, so the runner plays
-  it in real time exactly as before. Reading
+  says hello to the runner, but with `pause_mode` `none` and no
+  capabilities, so the runner plays it in real time exactly as before. Reading
   `ravensight_playtest_time_scale()` alone is not enough: the handler is how
   the game says it applies the scale.
 - It starts only when the playtest runner launched the game: the
@@ -509,16 +509,20 @@ var _dt = delta_time / 1000000 * ravensight_playtest_time_scale();
   a socket error or any malformed line resumes the game at once and closes
   the channel for good.
 - The handler is called only when the scale changes; returning `false` (or
-  throwing) refuses the command and leaves the game as it was. When the
-  runner goes, the handler gets `1` back.
+  throwing) refuses the runner's command and leaves the game as it was. A
+  pause that times out, and a runner that goes, are different: the handler
+  is asked once for the running scale (`1` when the runner goes), and
+  whatever it answers `ravensight_playtest_time_scale()` is no longer `0`.
+  The runner is told when the handler refused.
 - The socket uses the Async Networking event of the SDK's own object
   (`obj_ravensight`), and is polled from its Step event; it never blocks a
   step.
-- GameMaker has no cryptographic random generator. The handshake's
-  challenge is a SHA-256 over the date, `get_timer`, `current_time` and the
-  seeded generator after `randomise()`, as for the device id: fresh per
-  connection, not secret-grade randomness. The runner's own challenge comes
-  from a cryptographic source.
+- GameMaker gives a game no cryptographic random generator (without a
+  native extension). The handshake's challenge is a SHA-256 over the date,
+  the timers, the seed `randomise()` picks, timing jitter across 32 hash
+  rounds, a heap address and a pool carried from earlier draws, as for the
+  device id: fresh per connection, but not a cryptographic random value.
+  The runner's own challenge comes from a cryptographic source.
 
 | Function | What it does |
 |---|---|

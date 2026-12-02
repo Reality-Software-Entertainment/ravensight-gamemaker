@@ -93,8 +93,15 @@ test('every request vector: the answer and the state after', () => {
 });
 
 test('every session vector: clock, watchdog, advance, slow motion and disconnect', () => {
-  assert.equal(vectors.sessions.length, 8);
+  assert.equal(vectors.sessions.length, 11);
+  assert.equal(vectors.sessions.filter(s => s.handler).length, 3);
   for (const s of vectors.sessions) {
+    // A session with "handler": true runs with a recording game handler
+    // that accepts until a handler_refuses step says otherwise.
+    let handlerScale;
+    let refuses = false;
+    if (s.handler) g.ravensight_set_playtest_time_handler(scale => { handlerScale = scale; return !refuses; }, false);
+    else g.ravensight_set_playtest_time_handler(undefined);
     const c = freshCore('running');
     let outbox = [];
     const collect = () => { outbox = outbox.concat(plain(g.__rs_pt_core_take(c))); };
@@ -105,6 +112,7 @@ test('every session vector: clock, watchdog, advance, slow motion and disconnect
       } else if (step.request) {
         const a = g.__rs_pt_core_handle(c, step.request);
         if (step.expect === 'deferred') assert.equal(a, undefined, s.name);
+        else if (step.expect.error !== undefined) assert.equal(a.error.code, step.expect.error, s.name);
         else subset(a.result, step.expect.result, s.name);
         collect();
       } else if (step.expect_state) {
@@ -114,6 +122,7 @@ test('every session vector: clock, watchdog, advance, slow motion and disconnect
         assert.ok(i >= 0, `${s.name}: no ${step.expect_notification.method}`);
         subset(outbox[i].params, step.expect_notification.params, s.name);
         assert.equal(typeof outbox[i].params.clock_ms, 'number');
+        if (outbox[i].method === 'auto_resumed') assert.equal(typeof outbox[i].params.handler_refused, 'boolean', `${s.name}: handler_refused always present`);
         outbox.splice(i, 1);
       } else if (step.expect_no_answer) {
         assert.equal(outbox.filter(m => m.id !== undefined).length, 0, s.name);
@@ -127,10 +136,25 @@ test('every session vector: clock, watchdog, advance, slow motion and disconnect
         g.__rs_pt_core_disconnect(c);
       } else if (step.expect_engine_scale !== undefined) {
         assert.equal(g.__rs_pt_core_engine_scale(c), step.expect_engine_scale, s.name);
+      } else if (step.handler_refuses !== undefined) {
+        assert.ok(s.handler, `${s.name}: handler_refuses needs a handler session`);
+        refuses = step.handler_refuses;
+      } else if (step.expect_handler_scale !== undefined) {
+        assert.equal(handlerScale, step.expect_handler_scale, `${s.name}: handler scale`);
       } else {
         assert.fail(`${s.name}: unknown step ${JSON.stringify(step)}`);
       }
     }
+  }
+  g.ravensight_set_playtest_time_handler(undefined);
+});
+
+test('the hello says what the vectors say for a code first SDK (hello_modes, engine_clock false)', () => {
+  const rows = vectors.hello_modes.cases.filter(c => c.engine_clock === false);
+  assert.ok(rows.length >= 4);
+  for (const c of rows) {
+    const m = plain(g.__rs_pt_hello_mode(false, c.handler, c.unscaled_time_stops));
+    assert.deepEqual(m, c.expect, c.name);
   }
 });
 
@@ -301,7 +325,26 @@ test('the watchdog resumes a forgotten pause on real time and says so', () => {
   assert.equal(w.gml.ravensight_playtest_time_scale(), 1);
   const note = w.lines().find(m => m.method === 'auto_resumed');
   assert.equal(note.params.reason, 'timeout');
+  assert.equal(note.params.handler_refused, false);
   assert.equal(w.closed(), false, 'the connection stays open');
+});
+
+test('the watchdog ends a pause the game handler refuses, and the next pause asks again', () => {
+  const w = authed();
+  w.data('{"jsonrpc":"2.0","id":1,"method":"pause","params":{"timeout_ms":1000}}\n');
+  w.gml.ravensight_set_playtest_time_handler(s => { w.calls.push(s); return false; }, false);
+  w.step(1000);
+  assert.equal(w.gml.ravensight_playtest_time_scale(), 1, 'running whatever the handler said');
+  assert.deepEqual(w.calls, [0, 1], 'asked once');
+  const note = w.lines().find(m => m.method === 'auto_resumed');
+  assert.equal(note.params.handler_refused, true);
+  assert.match(w.net.sent.at(-1).text, /"handler_refused":true/);
+  w.step(5000);
+  assert.deepEqual(w.calls, [0, 1], 'no retry');
+  w.gml.ravensight_set_playtest_time_handler(s => { w.calls.push(s); return true; }, false);
+  w.data('{"jsonrpc":"2.0","id":2,"method":"pause"}\n');
+  assert.equal(w.gml.ravensight_playtest_time_scale(), 0);
+  assert.deepEqual(w.calls, [0, 1, 0]);
 });
 
 test('advance answers after the game time has run, and holds later requests in order', () => {
