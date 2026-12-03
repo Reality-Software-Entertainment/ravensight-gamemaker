@@ -18,7 +18,7 @@ import zlib from 'node:zlib';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const SCRIPTS = ['RavensightBytes', 'RavensightScrub', 'RavensightTyped', 'RavensightCore', 'Ravensight'];
+export const SCRIPTS = ['RavensightBytes', 'RavensightScrub', 'RavensightTyped', 'RavensightCore', 'Ravensight', 'RavensightPlaytest'];
 
 export function translate(source) {
   return source
@@ -41,7 +41,10 @@ export function createWorld(options = {}) {
   let nextMap = 1;
   const buffers = new Map();
   const maps = new Map();
-  const world = { files, requests, logs, clock: { timer: 0, unixMs: 1800000000000 }, epsilon: 0.00001 };
+  // Sockets for the playtest pause hook: every call is recorded; a test
+  // answers through world.gml.__rs_pt_async_network.
+  const net = { sockets: [], connects: [], sent: [], destroyed: [], nextSocket: 1, createResult: options.netCreate, connectResult: options.netConnect ?? 0 };
+  const world = { net, files, requests, logs, clock: { timer: 0, unixMs: 1800000000000 }, epsilon: 0.00001 };
 
   const buffer = id => {
     const b = buffers.get(id);
@@ -124,6 +127,10 @@ export function createWorld(options = {}) {
     variable_global_exists: k => Object.prototype.hasOwnProperty.call(gml.global, k),
     // maths
     floor: Math.floor, ceil: Math.ceil, abs: Math.abs, min: Math.min, max: Math.max, round: Math.round,
+    sqrt: Math.sqrt,
+    // A pointer value: not undefined, a number, a string, an array or a struct,
+    // so __rs_json_encode writes it as null (GameMaker's pointer_null).
+    pointer_null: Symbol('pointer_null'),
     is_nan: v => typeof v === 'number' && Number.isNaN(v),
     is_infinity: v => v === Infinity || v === -Infinity,
     // GameMaker compares reals within this epsilon (0.00001 by default; 0
@@ -136,7 +143,7 @@ export function createWorld(options = {}) {
     },
     random: n => (options.random ? options.random() : 0.5) * n,
     irandom: n => Math.floor(Math.random() * (n + 1)),
-    randomise: () => {},
+    randomise: () => Math.floor(Math.random() * 4294967296),
     random_get_seed: () => 1,
     // json
     json_parse: text => JSON.parse(text),
@@ -164,6 +171,13 @@ export function createWorld(options = {}) {
       return s;
     },
     buffer_peek: (id, off) => buffer(id).data[off],
+    buffer_copy: (src, srcOff, size, dest, destOff) => {
+      const from = buffer(src).data.slice(srcOff, srcOff + size);
+      const d = buffer(dest);
+      ensure(d, destOff + size);
+      d.data.set(from, destOff);
+      d.used = Math.max(d.used, destOff + size);
+    },
     buffer_seek: (id, base, off) => { buffer(id).pos = off; },
     buffer_tell: id => buffer(id).pos,
     buffer_get_size: id => buffer(id).data.length,
@@ -213,10 +227,32 @@ export function createWorld(options = {}) {
       requests.push({ id, url, method, headers, body: bodyText, bodyBytes });
       return id;
     },
+    // networking (raw TCP, the playtest pause hook only)
+    network_socket_tcp: 0, network_type_connect: 1, network_type_disconnect: 2, network_type_data: 3, network_type_non_blocking_connect: 4,
+    network_create_socket: type => {
+      if (type !== 0) throw new Error('network_create_socket: only TCP is used');
+      if (net.createResult !== undefined) return net.createResult;
+      const id = net.nextSocket++;
+      net.sockets.push(id);
+      return id;
+    },
+    network_connect_raw_async: (socket, host, port) => { net.connects.push({ socket, host, port }); return net.connectResult; },
+    network_send_raw: (socket, id, size) => {
+      const b = buffer(id);
+      net.sent.push({ socket, text: Buffer.from(b.data.slice(0, size)).toString('utf8') });
+      return size;
+    },
+    network_destroy: socket => { net.destroyed.push(socket); },
+    GM_runtime_version: '2024.11.0.0',
     // engine
     show_debug_message: m => { logs.push(String(m)); },
     get_timer: () => world.clock.timer,
     current_time: 0,
+    delta_time: 0,
+    fps_real: 60,
+    game_save_id: '/save/',
+    // A stand-in pointer; GameMaker returns the buffer's address in memory.
+    buffer_get_address: id => { buffer(id); return `0x${(0x10000 + id).toString(16)}`; },
     date_get_timezone: () => 0,
     date_set_timezone: () => {},
     timezone_utc: 1,

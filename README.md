@@ -25,7 +25,7 @@ at the tag `v0.2.1`:
 git clone --branch v0.2.1 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
 ```
 
-The SDK is five scripts and one object:
+The SDK is six scripts and one object:
 
 | Resource | What it holds |
 |---|---|
@@ -34,14 +34,16 @@ The SDK is five scripts and one object:
 | `scripts/RavensightBytes` | JSON, SHA-256, HMAC, CRC-32 and the gzip wrapper |
 | `scripts/RavensightScrub` | The device scrub of automatic error text |
 | `scripts/RavensightTyped` | Typed events, ads, attribution and error events |
-| `objects/obj_ravensight` | Persistent, invisible: Step, Async HTTP and Game End events |
+| `scripts/RavensightPlaytest` | The playtest pause hook (see "Playtest time control") |
+| `objects/obj_ravensight` | Persistent, invisible: Step, Async HTTP, Async Networking and Game End events |
 
 Copy them into your project by hand:
 
-1. Create five scripts with the same names and paste each `.gml` file in.
+1. Create six scripts with the same names and paste each `.gml` file in.
 2. Create an object named `obj_ravensight`, tick Persistent, untick
-   Visible, and give it four events whose code is in
-   `objects/obj_ravensight/`: Create, Step, Async > HTTP, Other > Game End.
+   Visible, and give it five events whose code is in
+   `objects/obj_ravensight/`: Create, Step, Async > HTTP, Async >
+   Networking, Other > Game End.
 
 The `.yy` files beside them follow GameMaker's resource format but have
 not been opened by the GameMaker IDE yet, and there is no local package
@@ -91,6 +93,7 @@ nothing else.
 | `distribution` | none | A short label sent on the session, such as `"demo"` or `"web"`. |
 | `debug` | `false` | Print informational lines too. |
 | `optional` | `false` | Silence the warning an inert start prints. |
+| `playtestControl` | `true` | `false` switches the playtest pause hook off (see "Playtest time control"). |
 
 Every request has a 15 second timeout, kept by the SDK because
 `http_request` has none.
@@ -396,10 +399,10 @@ The id goes lowercased, as `campaignLink`, on the session:
 ## What it sends, and what it does not
 
 - **A random device id per install**: 32 hex characters, a dash and the OS
-  name, saved in the game's save area. GameMaker has no system random
-  source, so it is a SHA-256 over the time, the timer and the generator's
-  state; it is unique per install, never derived from hardware or an
-  account, and `ravensight_reset_device_id()` replaces it.
+  name, saved in the game's save area. GameMaker gives a game no system
+  random source, so it is a SHA-256 over the time, the timer, timing jitter
+  and the generator's state; it is unique per install, never derived from
+  hardware or an account, and `ravensight_reset_device_id()` replaces it.
 - **A salted hash of your own account id**, only when your game calls
   `ravensight_identify()`, once per session (see "Identify players who
   sign in").
@@ -462,6 +465,168 @@ a playtest run the device id is `pt-<runId>` in memory only, every request
 carries `X-Ravensight-Playtest`, nothing is written, and the saved opt-out
 is ignored. A token without a run id never runs as a real player.
 
+## Playtest time control
+
+A local Ravensight playtest run can freeze this game's clock while the
+playtester decides what to do next, slow it down, or run it for an exact
+stretch of game time, so a fast game is judged on what it shows and not on
+how long the model took to think. GameMaker has no global clock the SDK
+could stop, so **your game owns the pause**: register a handler, and use the
+scale in your own step code.
+
+```gml
+// Before ravensight_init, or in the same step.
+ravensight_set_playtest_time_handler(function(_scale) {
+	global.game_speed = _scale;   // 0 paused, below 1 slowed, 1 normal
+	return true;                  // false refuses the command
+}, false);                        // true: nothing moves on real time while paused
+ravensight_init({ ingestKey: "gt_live_..." });
+
+// In any Step event that moves the game:
+var _dt = delta_time / 1000000 * ravensight_playtest_time_scale();
+```
+
+- **A game that does not register the handler is not paused.** Its SDK still
+  says hello to the runner, but with `pause_mode` `none` and no
+  capabilities, so the runner plays it in real time exactly as before. Reading
+  `ravensight_playtest_time_scale()` alone is not enough: the handler is how
+  the game says it applies the scale.
+- It starts only when the playtest runner launched the game: the
+  environment has `RAVENSIGHT_PLAYTEST_CONTROL` (a loopback address and a
+  per-launch secret), `RAVENSIGHT_PLAYTEST_TOKEN` and
+  `RAVENSIGHT_PLAYTEST_RUN_ID`, and the export is Windows, macOS or Linux.
+  A player's build never has them, so it opens no socket and nothing
+  changes. HTML5, mobile and console exports never start it. It needs no
+  ingest key and sends no analytics. `playtestControl: false` switches it
+  off.
+- The game connects to the runner on `127.0.0.1` only (retrying every
+  250 ms, at most 40 times), and both sides prove they hold the launch's
+  secret by answering each other's random challenge with an HMAC-SHA256. The
+  secret itself is never sent, logged or saved, and the game obeys nothing
+  before the runner has proved it.
+- A pause always ends: after its timeout of real time (30 seconds unless
+  the runner asks for another) the game resumes on its own. A lost runner,
+  a socket error or any malformed line resumes the game at once and closes
+  the channel for good.
+- The handler is called only when the scale changes; returning `false` (or
+  throwing) refuses the runner's command and leaves the game as it was. A
+  pause that times out, and a runner that goes, are different: the handler
+  is asked once for the running scale (`1` when the runner goes), and
+  whatever it answers `ravensight_playtest_time_scale()` is no longer `0`.
+  The runner is told when the handler refused.
+- The socket uses the Async Networking event of the SDK's own object
+  (`obj_ravensight`), and is polled from its Step event; it never blocks a
+  step.
+- GameMaker gives a game no cryptographic random generator (without a
+  native extension). The handshake's challenge is a SHA-256 over the date,
+  the timers, the seed `randomise()` picks, timing jitter across 32 hash
+  rounds, a heap address and a pool carried from earlier draws, as for the
+  device id: fresh per connection, but not a cryptographic random value.
+  The runner's own challenge comes from a cryptographic source.
+
+| Function | What it does |
+|---|---|
+| `ravensight_set_playtest_time_handler(fn, unscaled_time_stops)` | The game's time handler: `fn(scale)` returns `true` once applied. `undefined` removes it. |
+| `ravensight_playtest_time_scale()` | `0` while paused by the runner, below `1` in slow motion, otherwise `1`. Always `1` outside a playtest run. |
+| `ravensight_set_playtest_view_provider(fn)` | The game's 3D view for the playtest: `fn()` returns the view struct, or `undefined` for none right now. `undefined` removes it. See "3D view for the playtest". |
+| `ravensight_set_playtest_frame_provider(fn)` | The game's frames for the playtest: `fn(delivery)` is called when the runner wants one. `undefined` removes it. See "Game frames for the playtest". |
+| `ravensight_playtest_deliver_frame(delivery, frame)` | Hands the frame back: `{ width, height, png }` with `png` a buffer of the PNG file, or `undefined` for none. |
+| `ravensight_playtest_time_connected()` | `true` while an authenticated runner is connected. |
+
+Not compiled or run by GameMaker here: the logic and the line protocol run
+under Node against the shared conformance vectors, through stand-ins for
+GameMaker's socket functions.
+
+### 3D view for the playtest
+
+A 3D game can also tell the runner where its camera and player are, so the
+runner can spot a player stuck on the level, fallen out of the world, a
+camera inside a wall or upside down, and moves that go nowhere. It is off
+until you register a view provider, and it needs the time handler too: a
+game whose hello offers no pause offers no view.
+
+```gml
+ravensight_set_playtest_view_provider(function() {
+	if (!instance_exists(obj_camera)) return undefined;   // no 3D view right now
+	return {
+		camera: { position: [cam_x, cam_y, cam_z], forward: [fx, fy, fz], up: [0, 1, 0],
+			obstructed: false },                          // obstructed_by: "Wall" when it is
+		player: { name: "Player", position: [px, py, pz], velocity: [vx, vy, vz],
+			grounded: true, against_wall: false },        // optional
+		world: { min: [-30, -1, -30], max: [30, 12, 30] }, // optional
+		game_paused: false                                 // your own pause menu
+	};
+});
+```
+
+- Positions are in metres, with Y up. Each vector is an array of three
+  numbers. `forward` and `up` are the camera's directions (any length; the
+  SDK scales them). `obstructed` is `true` when solid level geometry is
+  inside the camera's near distance, and `obstructed_by` can name it.
+  `world` is the box around the level's solid geometry; without it there is
+  no "fell out of the world" check. Flags count only when they are exactly
+  `true`.
+- The SDK checks the view before it answers: numbers are rounded to 3
+  decimals, names are cleaned and cut to 64 characters, and a view with a
+  number that is not finite or is above 1,000,000, a vector that is not three
+  numbers, or no camera is sent as no view. A provider that throws also
+  answers no view; it never stops the game or the runner.
+- Register it next to the time handler, before `ravensight_init` or in the
+  same step, so the hello offers it. `undefined` removes it.
+- Only the playtest runner that launched the game reads the view, on the
+  same machine, and only when it asks. Nothing is sent to Ravensight, and
+  nothing is read when no runner asks.
+
+### Game frames for the playtest
+
+The playtest runner has to see your game. It can take a screenshot of the
+window, but on some systems that needs a permission the person running the
+playtest may not have given. Your game can hand the runner its own frames
+instead. It is off until you register a frame provider, and it needs the
+time handler too: a game whose hello offers no pause offers no frames.
+
+The runner asks from the SDK's Step event, before anything is drawn, so the
+usual way is to remember the request and answer it once the frame is drawn:
+
+```gml
+// Create event, next to the time handler
+global.frame_wanted = undefined;
+ravensight_set_playtest_frame_provider(function(_delivery) {
+	global.frame_wanted = _delivery;   // the runner asked: send the next drawn frame
+});
+
+// Draw GUI End event, once everything is on screen
+if (!is_undefined(global.frame_wanted)) {
+	var _delivery = global.frame_wanted;
+	global.frame_wanted = undefined;
+	var _file = "ravensight_frame.png";
+	screen_save(_file);
+	var _png = buffer_load(_file);
+	ravensight_playtest_deliver_frame(_delivery, { width: window_get_width(), height: window_get_height(), png: _png });
+	buffer_delete(_png);   // the SDK has copied it
+	file_delete(_file);
+}
+```
+
+- Give the PNG's own width and height, and the whole drawable area as the
+  player sees it. `png` is a buffer holding the PNG file (add `size` when
+  only the first bytes of the buffer are the PNG). The SDK copies the bytes
+  at once, so delete your buffer straight after.
+- A provider that has the frame already can call
+  `ravensight_playtest_deliver_frame` inside the call; the runner gets the
+  answer straight away.
+- Your game keeps drawing while the runner holds it paused, so frames work
+  while paused and taking one does not run game time.
+- The SDK sends no frame when the provider throws, delivers `undefined`,
+  gives a side outside 1 to 16,384 pixels, no bytes or more than 16,777,216
+  bytes, or delivers nothing within 2,000 ms of real time. A delivery after
+  that, or a second one, is ignored.
+- Register it next to the time handler, before `ravensight_init` or in the
+  same step, so the hello offers it. `undefined` removes it.
+- Only the playtest runner that launched the game reads the frames, on the
+  same machine, in pieces of 36,864 bytes, and only when it asks. Nothing is
+  sent to Ravensight.
+
 ## HTML5 and GX.games
 
 The same GML runs in a browser export. Requests are cross-origin, so the
@@ -491,7 +656,9 @@ GameMaker has no headless command line runner, so `test/gml-runtime.mjs`
 loads the shipped `.gml` files into Node with three mechanical rewrites
 (`#macro`, the unsigned shift, the `[$`/`[?` accessors) and stand-ins for
 the built-ins they call. The tests cover the delivery contract's signing,
-size and scrub vectors, the core state machine and the glue.
+size and scrub vectors, the core state machine, the glue, and the playtest
+pause hook's shared vectors (`test/pause-hook-vectors.json`, a byte identical
+copy of the platform's file) through a stand-in for the raw TCP socket.
 `test/gml-lint.test.mjs` fails on any JavaScript-only syntax or any call to
 a function that is neither the SDK's nor a GameMaker built-in. This proves
 the logic, not the engine: a difference between a stand-in and the real
