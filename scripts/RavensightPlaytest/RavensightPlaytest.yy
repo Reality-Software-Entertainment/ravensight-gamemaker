@@ -1,0 +1,13 @@
+{
+  "$GMScript":"v1",
+  "%Name":"RavensightPlaytest",
+  "isCompatibility":false,
+  "isDnD":false,
+  "name":"RavensightPlaytest",
+  "parent":{
+    "name":"Ravensight",
+    "path":"folders/Ravensight.yy",
+  },
+  "resourceType":"GMScript",
+  "resourceVersion":"2.0",
+}

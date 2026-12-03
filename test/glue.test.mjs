@@ -51,7 +51,7 @@ test('init: settings with the key header, a session naming the SDK and the devic
   assert.equal(settings.url, 'https://api.test/api/v1/settings');
   assert.equal(settings.headers['X-API-Key'], KEY);
   const first = answer(w, '/session', 429, { error: 'rate_limited' }, { 'Retry-After': '5' });
-  assert.equal(JSON.parse(first.body).sdk, 'gamemaker/0.2.1');
+  assert.equal(JSON.parse(first.body).sdk, 'gamemaker/0.3.0');
   assert.equal(JSON.parse(first.body).platform, 'Windows');
   assert.equal(JSON.parse(first.body).device.gpu, 'Test GPU 3000');
   assert.equal(JSON.parse(first.body).device.osVersion, '15.1');
@@ -251,4 +251,32 @@ test('an exception whose top frame is the SDK is not captured; the game handler 
   w.exceptionHandler({ message: 'oops', stacktrace: ['gml_Script___rs_core_track (line 5)', 'gml_Object_obj_player_Step_0 (line 3)'] });
   assert.equal(ran, 1);
   assert.equal(text(w, 'ravensight_pending_errors.json'), undefined);
+});
+
+test('random hex: the asked length, and never the same twice even with a frozen clock and generator', () => {
+  const w = createWorld();
+  w.gml.randomise = () => 7;
+  w.gml.irandom = () => 3;
+  const seen = new Set();
+  for (let i = 0; i < 20; i++) {
+    const hex = w.gml.__rs_glue_random_hex(32);
+    assert.match(hex, /^[0-9a-f]{64}$/);
+    seen.add(hex);
+  }
+  assert.equal(seen.size, 20, 'the pool carried between calls moves every value on');
+  assert.match(w.gml.__rs_glue_random_hex(4), /^[0-9a-f]{8}$/);
+  // Two launches that differ only in the timer's jitter differ entirely.
+  const a = createWorld(); a.gml.randomise = () => 7; a.gml.irandom = () => 3;
+  const b = createWorld(); b.gml.randomise = () => 7; b.gml.irandom = () => 3;
+  let tick = 0;
+  b.gml.get_timer = () => (tick += 1);
+  assert.notEqual(a.gml.__rs_glue_random_hex(32), b.gml.__rs_glue_random_hex(32));
+});
+
+test('random hex: a platform without a buffer address still answers', () => {
+  const w = createWorld();
+  w.gml.buffer_get_address = () => { throw new Error('not on this platform'); };
+  const before = w.gml.buffer_create(1, 0, 1);
+  assert.match(w.gml.__rs_glue_random_hex(32), /^[0-9a-f]{64}$/);
+  assert.equal(w.gml.buffer_exists(before + 1), false, 'its buffer is freed');
 });
