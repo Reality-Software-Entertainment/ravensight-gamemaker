@@ -89,7 +89,7 @@ test('start: settings first, game_started queued at once with the start time, th
   assert.equal(settings.headers['X-API-Key'], KEY);
   const session = h.answer('/api/v1/session', 201, { token: 'tok', expiresIn: 3600, origin: ORIGIN_A });
   const body = JSON.parse(session.body);
-  assert.equal(body.sdk, 'gamemaker/0.2.1');
+  assert.equal(body.sdk, 'gamemaker/0.3.0');
   deepEq(body.device, { model: 'Pixel 7', osVersion: '14' });
   assert.match(body.deviceId, /^[0-9a-f]{32}-macos$/);
   assert.equal(h.files.ravensight_device_id, body.deviceId);

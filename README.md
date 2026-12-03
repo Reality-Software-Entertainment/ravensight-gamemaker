@@ -11,7 +11,7 @@ Preview: not yet verified inside GameMaker; tested with the GML run under
 Node 24 through stand-ins for the GameMaker built-ins it calls (see
 "Running the tests").
 
-Version 0.2.1. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
+Version 0.3.0. See [docs/FEASIBILITY.md](docs/FEASIBILITY.md) for what
 each GameMaker API gives and where the SDK degrades.
 
 ## Install
@@ -19,10 +19,10 @@ each GameMaker API gives and where the SDK degrades.
 Nothing is published to a package registry or an asset store, and there
 are no release downloads yet. Take the files from the public repository,
 [ravensight-gamemaker](https://github.com/Reality-Software-Entertainment/ravensight-gamemaker),
-at the tag `v0.2.1`:
+at the tag `v0.3.0`:
 
 ```sh
-git clone --branch v0.2.1 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
+git clone --branch v0.3.0 https://github.com/Reality-Software-Entertainment/ravensight-gamemaker.git
 ```
 
 The SDK is six scripts and one object:
